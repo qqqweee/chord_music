@@ -1,13 +1,15 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android Auto Backup (Google backup, API 30 and older). Extra safety net on top of the
+  in-app backup file. Only user data goes: playlists, history, stats, profile, Blend links.
+  YouTube sign-in, Last.fm session and downloaded audio are NOT included.
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <include domain="database" path="library.db"/>
+    <include domain="database" path="history.db"/>
+    <include domain="database" path="stats.db"/>
+    <include domain="sharedpref" path="explicit_ids.xml"/>
+    <include domain="sharedpref" path="search_history.xml"/>
+    <include domain="sharedpref" path="chord_profile.xml"/>
+    <include domain="sharedpref" path="chord_blend.xml"/>
 </full-backup-content>

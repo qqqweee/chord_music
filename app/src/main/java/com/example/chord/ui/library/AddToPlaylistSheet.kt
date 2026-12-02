@@ -92,7 +92,8 @@ fun AddToPlaylistSheet(
                 }, trailing = null, onClick = { creating = true },
             )
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                items(playlists, key = { it.id }) { p ->
+                // Blend playlists are rewritten by the Blend, so songs added there would vanish.
+                items(playlists.filterNot { it.source?.startsWith("blend:") == true }, key = { it.id }) { p ->
                     val on = p.id in member
                     SheetRow(
                         title = p.name,

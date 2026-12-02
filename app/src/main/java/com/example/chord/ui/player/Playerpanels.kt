@@ -8,6 +8,19 @@ import com.example.chord.ui.theme.rememberArtColors
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.platform.LocalDensity
+import com.example.chord.ui.haptics.Haptic
+import com.example.chord.ui.haptics.Haptics
+import com.example.chord.ui.haptics.rememberHaptics
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -124,6 +137,7 @@ data class PlayerExtras(
 
 /** Share sheet: "Title - Artist" and a YouTube Music link. */
 fun shareSong(context: Context, song: Song) {
+    com.example.chord.data.achievements.Achievements.noteShare(context)
     val link = "https://music.youtube.com/watch?v=${song.videoId}"
     val text = listOf(song.title, com.example.chord.data.history.HistoryStore.cleanArtist(song.details))
         .filter { it.isNotBlank() }.joinToString(" - ") + "\n" + link
@@ -447,64 +461,125 @@ private fun ProviderSheet(providers: List<LyricsProviderOption>, onSelect: (Stri
 
 // ───────────────────────── queue tab ─────────────────────────
 
+/** One upcoming song. [key] stays the same when the song moves, so the list can animate it. */
+private data class UpItem(val index: Int, val row: QueueRow, val key: String)
+
+private fun upcomingOf(rows: List<QueueRow>, currentIndex: Int): List<UpItem> {
+    val seen = HashMap<QueueRow, Int>()
+    val out = ArrayList<UpItem>()
+    rows.forEachIndexed { i, r ->
+        val n = (seen[r] ?: 0) + 1
+        seen[r] = n
+        if (i > currentIndex) out += UpItem(i, r, "${r.title}|${r.subtitle}|${r.thumbnailUrl}#$n")
+    }
+    return out
+}
+
 /**
- * Holds drag-reorder state. List is reordered locally while finger moves,
- * real move (onMove) fires once when finger lifts.
+ * Drag-reorder state.
+ *  - The list is reordered on screen while the finger moves. The player moves the song once, after it settles.
+ *  - Hold near the top or bottom edge and the list keeps scrolling by itself, faster the closer you are to the edge.
+ *  - Drop = the song glides into its slot, then the player is told.
+ *  - Haptics: pick up (LongPress), each step over another song (Tick), drop (Confirm / Select if it did not move).
  */
 private class QueueDragState(
-    private val list: SnapshotStateList<IndexedValue<QueueRow>>,
+    private val list: SnapshotStateList<UpItem>,
     private val listState: LazyListState,
+    private val haptics: Haptics,
 ) {
-    var key by mutableStateOf<Int?>(null)
+    var key by mutableStateOf<String?>(null)
     var offset by mutableFloatStateOf(0f)
+    var settling by mutableStateOf(false)
     var base = 0                       // lazy-list index of first upcoming item
     var currentIndex = 0               // queue index of playing song
+    var edge = 160f                    // px from the edge where auto scroll starts
     var onMove: (Int, Int) -> Unit = { _, _ -> }
+    private var from = -1              // queue index when picked up
 
-    fun start(k: Int) {
+    fun start(k: String) {
+        if (settling) return
+        from = list.firstOrNull { it.key == k }?.index ?: return
         key = k
         offset = 0f
+        haptics.perform(Haptic.LongPress)
     }
 
     fun drag(dy: Float) {
-        val k = key ?: return
+        if (key == null || settling) return
         offset += dy
+        swapIfNeeded()
+    }
+
+    /** One step over a neighbour when the middle of the dragged row sits inside it. */
+    fun swapIfNeeded() {
+        val k = key ?: return
         val info = listState.layoutInfo
         val cur = info.visibleItemsInfo.firstOrNull { it.key == k } ?: return
-        val pos = list.indexOfFirst { it.index == k }
+        val pos = list.indexOfFirst { it.key == k }
         if (pos < 0 || cur.index != base + pos) return // layout not caught up yet
+
+        // The row can only travel between the first and last Up next slot. Past that it stays put,
+        // so a fast flick up never throws it over Now playing or the played songs.
+        info.visibleItemsInfo.firstOrNull { it.index == base }?.let { offset = maxOf(offset, (it.offset - cur.offset).toFloat()) }
+        info.visibleItemsInfo.firstOrNull { it.index == base + list.size - 1 }?.let { offset = minOf(offset, (it.offset - cur.offset).toFloat()) }
 
         val center = cur.offset + cur.size / 2f + offset
         val target = info.visibleItemsInfo.firstOrNull {
             it.key != k && it.index >= base && it.index < base + list.size &&
                     center >= it.offset && center <= it.offset + it.size
-        }
-        if (target != null) {
-            val item = list.removeAt(pos)
-            list.add(target.index - base, item)
-            offset += (cur.offset - target.offset).toFloat() // keep item under finger
-            return
-        }
+        } ?: return
+        // LazyColumn follows its first visible row by key. When the held row (or the one it passes) is that
+        // first row, the whole list would slide one slot per swap. That is the jump when you go up fast.
+        // Remember the scroll spot by position, and put it back after the swap, so the slots stay where they are.
+        val firstIndex = listState.firstVisibleItemIndex
+        val firstOffset = listState.firstVisibleItemScrollOffset
+        val item = list.removeAt(pos)
+        list.add(target.index - base, item)
+        listState.requestScrollToItem(firstIndex, firstOffset)
+        offset += (cur.offset - target.offset).toFloat() // keep the row under the finger
+        haptics.perform(Haptic.Tick)
+    }
 
-        // auto scroll near edges
+    /** Called every frame while a row is held. Near an edge the list scrolls on its own. */
+    fun autoScroll() {
+        val k = key ?: return
+        val info = listState.layoutInfo
+        val cur = info.visibleItemsInfo.firstOrNull { it.key == k } ?: return
         val top = cur.offset + offset
         val bottom = top + cur.size
+        val upLimit = info.viewportStartOffset + edge
+        val downLimit = info.viewportEndOffset - edge
+        val pos = list.indexOfFirst { it.key == k }
+        val canUp = pos > 0                 // another Up next slot above
+        val canDown = pos in 0 until list.lastIndex
         val d = when {
-            top < info.viewportStartOffset + 64f -> -14f
-            bottom > info.viewportEndOffset - 64f -> 14f
+            canUp && top < upLimit -> -(3f + 22f * ((upLimit - top) / edge).coerceIn(0f, 1f))
+            canDown && bottom > downLimit -> 3f + 22f * ((bottom - downLimit) / edge).coerceIn(0f, 1f)
             else -> 0f
         }
         if (d != 0f) offset += listState.dispatchRawDelta(d)
     }
 
-    fun end() {
+    fun end(scope: CoroutineScope) {
         val k = key ?: return
-        val pos = list.indexOfFirst { it.index == k }
-        key = null
-        offset = 0f
-        if (pos >= 0) {
-            val to = currentIndex + 1 + pos
-            if (to != k) onMove(k, to)
+        if (settling) return
+        val pos = list.indexOfFirst { it.key == k }
+        if (pos < 0) {
+            key = null
+            offset = 0f
+            return
+        }
+        val to = currentIndex + 1 + pos
+        val moved = to != from
+        haptics.perform(if (moved) Haptic.Confirm else Haptic.Select)
+        settling = true
+        scope.launch {
+            // glide the row into its slot, then let the player know
+            Animatable(offset).animateTo(0f, spring(dampingRatio = 0.74f, stiffness = 420f)) { offset = value }
+            key = null
+            offset = 0f
+            settling = false
+            if (moved) onMove(from, to)
         }
     }
 }
@@ -522,14 +597,14 @@ fun QueueTab(
 ) {
     val current = rows.getOrNull(currentIndex)
     val listState = rememberLazyListState()
-    val upcoming = remember {
-        mutableStateListOf<IndexedValue<QueueRow>>().apply {
-            addAll(rows.withIndex().filter { it.index > currentIndex })
-        }
-    }
-    val drag = remember { QueueDragState(upcoming, listState) }
+    val upcoming = remember { mutableStateListOf<UpItem>().apply { addAll(upcomingOf(rows, currentIndex)) } }
+    val haptics = rememberHaptics()
+    val scope = rememberCoroutineScope()
+    val edgePx = with(LocalDensity.current) { 72.dp.toPx() }
+    val drag = remember(haptics) { QueueDragState(upcoming, listState, haptics) }
     drag.currentIndex = currentIndex
     drag.onMove = extras.onMoveQueueItem
+    drag.edge = edgePx
     // Songs already played stay in the list (above Now playing), so a click never wipes them.
     val played = remember(rows, currentIndex) {
         if (currentIndex > 0) rows.withIndex().filter { it.index < currentIndex } else emptyList()
@@ -546,8 +621,21 @@ fun QueueTab(
 
     LaunchedEffect(rows, currentIndex) {
         if (drag.key == null) {
+            val fresh = upcomingOf(rows, currentIndex)
             upcoming.clear()
-            upcoming.addAll(rows.withIndex().filter { it.index > currentIndex })
+            upcoming.addAll(fresh)
+        }
+    }
+
+    // While a row is held: check for a swap, then scroll if it sits at an edge. One step per frame.
+    LaunchedEffect(drag.key) {
+        if (drag.key == null) return@LaunchedEffect
+        while (true) {
+            withFrameNanos { }
+            if (!drag.settling) {
+                drag.swapIfNeeded()
+                drag.autoScroll()
+            }
         }
     }
 
@@ -686,18 +774,21 @@ fun QueueTab(
                 }
             }
 
-            items(upcoming, key = { it.index }) { (index, row) ->
+            items(upcoming, key = { it.key }) { item ->
+                val isDragging = drag.key == item.key
                 QueueItem(
-                    row = row,
+                    row = item.row,
                     isCurrent = false,
-                    modifier = Modifier.animateItem(),
-                    dragging = drag.key == index,
+                    // The held row is placed by the finger, so it must not run the list's own move animation.
+                    modifier = if (isDragging) Modifier else Modifier.animateItem(),
+                    dragging = isDragging,
+                    lifted = isDragging && !drag.settling,
                     dragOffset = { drag.offset },
-                    onClick = { onPlay(index) },
-                    onRemove = { extras.onRemoveQueueItem(index) },
-                    onDragStart = { drag.start(index) },
+                    onClick = { onPlay(item.index) },
+                    onRemove = { extras.onRemoveQueueItem(item.index) },
+                    onDragStart = { drag.start(item.key) },
                     onDrag = { drag.drag(it) },
-                    onDragEnd = { drag.end() },
+                    onDragEnd = { drag.end(scope) },
                 )
             }
         }
@@ -712,29 +803,43 @@ private fun QueueItem(
     onClick: () -> Unit,
     onRemove: () -> Unit,
     dragging: Boolean = false,
+    /** Picked up and not yet dropped. Drives the lift (scale, shadow, colour). */
+    lifted: Boolean = false,
     dragOffset: () -> Float = { 0f },
     onDragStart: () -> Unit = {},
     onDrag: (Float) -> Unit = {},
     onDragEnd: () -> Unit = {},
 ) {
+    // The row can get a new queue index after a move. Always call the newest lambdas.
+    val startNow by rememberUpdatedState(onDragStart)
+    val dragNow by rememberUpdatedState(onDrag)
+    val endNow by rememberUpdatedState(onDragEnd)
+
+    val scale by animateFloatAsState(if (lifted) 1.03f else 1f, spring(dampingRatio = 0.6f, stiffness = 520f), label = "liftScale")
+    val lift by animateFloatAsState(if (lifted) 1f else 0f, spring(stiffness = 600f), label = "liftShadow")
+    val fill by animateColorAsState(
+        when {
+            lifted -> Color(0xFF303030)
+            isCurrent -> Color.White.copy(alpha = 0.095f)
+            else -> Color.White.copy(alpha = 0.025f)
+        },
+        label = "liftFill",
+    )
+
     Row(
         modifier
             .fillMaxWidth()
             .zIndex(if (dragging) 1f else 0f)
             .graphicsLayer {
                 translationY = if (dragging) dragOffset() else 0f
-                scaleX = if (dragging) 1.015f else 1f
-                scaleY = if (dragging) 1.015f else 1f
-                alpha = if (dragging) 0.96f else 1f
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = 22f * lift
+                shape = RoundedCornerShape(15.dp)
+                clip = false
             }
             .clip(RoundedCornerShape(15.dp))
-            .background(
-                when {
-                    dragging -> Color(0xFF303030)
-                    isCurrent -> Color.White.copy(alpha = 0.095f)
-                    else -> Color.White.copy(alpha = 0.025f)
-                },
-            )
+            .background(fill)
             .clickable(enabled = !isCurrent && !dragging, onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -742,15 +847,15 @@ private fun QueueItem(
         if (!isCurrent) {
             Box(
                 Modifier
-                    .size(30.dp)
+                    .size(38.dp)
                     .pointerInput(Unit) {
                         detectDragGestures(
-                            onDragStart = { onDragStart() },
-                            onDragEnd = { onDragEnd() },
-                            onDragCancel = { onDragEnd() },
+                            onDragStart = { startNow() },
+                            onDragEnd = { endNow() },
+                            onDragCancel = { endNow() },
                             onDrag = { change, amount ->
                                 change.consume()
-                                onDrag(amount.y)
+                                dragNow(amount.y)
                             },
                         )
                     },

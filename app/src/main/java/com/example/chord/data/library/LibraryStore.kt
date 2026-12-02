@@ -37,6 +37,8 @@ class LibraryStore private constructor(ctx: Context) :
     SQLiteOpenHelper(ctx.applicationContext, "library.db", null, 2) {
 
     private val changes = MutableStateFlow(0)
+    /** Goes up by one after every write (song added, playlist made, like toggled ...). Auto backup listens to it. */
+    val changeCount: Flow<Int> get() = changes
     /** Toggle is read-then-write. Two fast taps must not race. */
     private val toggleLock = Mutex()
 
@@ -167,6 +169,49 @@ class LibraryStore private constructor(ctx: Context) :
             songs.forEachIndexed { i, s ->
                 db.execSQL(
                     "INSERT OR IGNORE INTO playlist_songs VALUES(?,?,?,?,?,?)",
+                    arrayOf<Any?>(playlistId, s.videoId, s.title, s.details, s.thumbnailUrl, now - i)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        changes.update { it + 1 }
+    }
+
+    // ---- mirrored playlists (Blend) ------------------------------------------
+
+    /** Source of a playlist, null when it has none or does not exist. */
+    suspend fun sourceOf(playlistId: Long): String? = withContext(Dispatchers.IO) {
+        query("SELECT source FROM playlists WHERE id=?", playlistId.toString()) { it.getString(0) }.firstOrNull()
+    }
+
+    suspend fun idBySource(source: String): Long? = withContext(Dispatchers.IO) {
+        query("SELECT id FROM playlists WHERE source=? ORDER BY createdAt DESC LIMIT 1", source) { it.getLong(0) }.firstOrNull()
+    }
+
+    /** Null turns it back into an ordinary playlist. */
+    suspend fun setSource(playlistId: Long, source: String?) = withContext(Dispatchers.IO) {
+        if (playlistId == FAVOURITES_ID) return@withContext
+        writableDatabase.execSQL("UPDATE playlists SET source=? WHERE id=?", arrayOf<Any?>(source, playlistId))
+        changes.update { it + 1 }
+    }
+
+    /**
+     * Makes the playlist hold exactly [songs], in that order, in one transaction:
+     * readers see the old list or the new one, never an empty or half-filled one.
+     * Nothing happens if it already matches.
+     */
+    suspend fun replaceAll(playlistId: Long, songs: List<Song>) = withContext(Dispatchers.IO) {
+        if (playlistId == FAVOURITES_ID) return@withContext
+        val wanted = songs.distinctBy { it.videoId }
+        if (loadSongs(playlistId).map { it.videoId } == wanted.map { it.videoId }) return@withContext
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("DELETE FROM playlist_songs WHERE playlistId=?", arrayOf<Any>(playlistId))
+            val now = System.currentTimeMillis()
+            wanted.forEachIndexed { i, s ->
+                db.execSQL(
+                    "INSERT INTO playlist_songs VALUES(?,?,?,?,?,?)",
                     arrayOf<Any?>(playlistId, s.videoId, s.title, s.details, s.thumbnailUrl, now - i)
                 )
             }

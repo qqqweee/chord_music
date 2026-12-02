@@ -84,16 +84,16 @@ internal object StoryColors {
     val Ink = Color(0xFF1A1916)
     val Coral = Color(0xFFC4472E)
     /** Brighter coral. For text that sits on ink. */
-    val Hot = Color(0xFFE8603C)
+    val Hot = Color(0xFFFF6B45)
     val Deep = Color(0xFF5A1B10)
 }
 
-/** Poster type: heavy, tilted, tight. Think handmade gig poster. */
+/** Clean, confident display type. Keep the Chord SF Pro face upright and readable. */
 internal val PosterStyle = TextStyle(
     fontFamily = ChordFont,
     fontWeight = FontWeight.Bold,
-    fontStyle = FontStyle.Italic,
-    letterSpacing = (-2).sp,
+    fontStyle = FontStyle.Normal,
+    letterSpacing = (-0.45).sp,
 )
 
 /* ---------- motion helpers ---------- */
@@ -186,8 +186,9 @@ private val DotSets = listOf(
 @Composable
 internal fun DecorLayer(onInk: Boolean, kinds: List<Decor>, seed: Int) {
     val ink = if (onInk) StoryColors.Cream else StoryColors.Ink
-    val bg = if (onInk) StoryColors.Ink else StoryColors.Cream
-    val dotCoral = if (onInk) StoryColors.Hot else StoryColors.Coral
+    val palette = StoryPalettes.pick(onInk, LocalStoryLook.current?.tone ?: seed)
+    // Outer ring to centre.
+    val ringColors = listOf(ink, palette.pop3, palette.pop2, palette.pop1)
     val drift = rememberInfiniteTransition(label = "drift")
         .animateFloat(0f, 1f, infiniteRepeatable(tween(16000, easing = LinearEasing)), label = "drift")
     val intro = rememberReveal(200)
@@ -202,10 +203,11 @@ internal fun DecorLayer(onInk: Boolean, kinds: List<Decor>, seed: Int) {
 
             if (Decor.Arcs in kinds) {
                 val rings = 8
-                val maxR = w * 0.72f
+                val maxR = w * 0.60f
                 for (i in rings downTo 1) {
                     val f = i / rings.toFloat()
-                    drawCircle(if (i % 2 == 0) ink else bg, maxR * f * (0.35f + 0.65f * e), Offset(w * 1.02f, h * 1.02f))
+                    val ring = if (i % 2 == 0) ringColors[(rings - i) / 2] else palette.bottom
+                    drawCircle(ring, maxR * f * (0.35f + 0.65f * e), Offset(w * 1.02f, h * 1.02f))
                 }
             }
             if (Decor.Checker in kinds) {
@@ -222,7 +224,7 @@ internal fun DecorLayer(onInk: Boolean, kinds: List<Decor>, seed: Int) {
             if (Decor.Dots in kinds) dots.forEachIndexed { i, d ->
                 val bob = sin((drift.value * 2f * PI.toFloat()) + i) * 6.dp.toPx()
                 val s = (e * 1.2f - i * 0.06f).coerceIn(0f, 1f)
-                drawCircle(if (d.coral) dotCoral else ink, d.r.dp.toPx() * s, Offset(d.x * w, d.y * h + bob))
+                drawCircle(if (d.coral) palette.pop1 else palette.pop2, d.r.dp.toPx() * s, Offset(d.x * w, d.y * h + bob))
             }
         }
     }
@@ -305,11 +307,17 @@ internal fun PosterHeading(
             }
             Box(
                 Modifier.wrapContentWidth(Alignment.Start)
-                    .pop(p, rise = 56.dp, tilt = if (i % 2 == 0) -2f else -1f)
+                    .pop(p, rise = 56.dp, tilt = 0f)
                     .then(
                         if (hi && !onInk) Modifier.drawBehind {
                             val ww = (size.width + 28.dp.toPx()) * strip.value.coerceIn(0f, 1f)
-                            rotate(-1.5f) { drawRect(StoryColors.Coral, Offset(-14.dp.toPx(), size.height * 0.14f), Size(ww, size.height * 0.76f)) }
+                            if (ww > 1f) rotate(-1.5f) {
+                                val corner = Offset(-14.dp.toPx(), size.height * 0.14f)
+                                val box = Size(ww, size.height * 0.76f)
+                                drawRect(StoryColors.Coral, corner, box)
+                                // Spotify style: a thin outline laid over the highlight, shifted off it.
+                                drawRect(StoryColors.Ink, corner + Offset(7.dp.toPx(), 7.dp.toPx()), box, style = Stroke(2.dp.toPx()))
+                            }
                         } else Modifier
                     )
             ) { FitText(t, maxSp, textColor) }
@@ -375,18 +383,35 @@ internal fun AuroraBackdrop(modifier: Modifier = Modifier) {
             val w = size.width
             val h = size.height
             val v = t.value
+            val palette = listOf(
+                Color(0xFF11145C), Color(0xFF5B1B78), Color(0xFFE34262),
+                Color(0xFFFF8A35), Color(0xFF087E83), Color(0xFF183E9B),
+            )
             drawRect(
                 Brush.linearGradient(
-                    listOf(StoryColors.Ink, StoryColors.Deep, StoryColors.Coral, StoryColors.Hot),
-                    start = Offset(w * v * 0.5f, 0f),
-                    end = Offset(w * (0.6f + 0.4f * v), h),
+                    listOf(palette[0], palette[1], palette[2], palette[3], palette[4]),
+                    start = Offset(w * (v - 0.25f), h * 0.1f),
+                    end = Offset(w * (0.75f + 0.35f * v), h),
                 )
             )
-            val big = maxOf(w, h) * 0.7f
-            val c1 = Offset(w * (0.15f + 0.7f * v), h * 0.2f)
-            drawCircle(Brush.radialGradient(listOf(StoryColors.Hot.copy(alpha = 0.55f), Color.Transparent), c1, big), big, c1)
-            val c2 = Offset(w * (0.9f - 0.6f * v), h * 0.95f)
-            drawCircle(Brush.radialGradient(listOf(StoryColors.Cream.copy(alpha = 0.28f), Color.Transparent), c2, big * 0.8f), big * 0.8f, c2)
+            val big = maxOf(w, h) * 0.62f
+            val c1 = Offset(w * (0.12f + 0.76f * v), h * 0.18f)
+            drawCircle(Brush.radialGradient(listOf(Color(0xFFFF4F87).copy(alpha = 0.78f), Color.Transparent), c1, big), big, c1)
+            val c2 = Offset(w * (0.88f - 0.58f * v), h * 0.92f)
+            drawCircle(Brush.radialGradient(listOf(Color(0xFF21D4C2).copy(alpha = 0.58f), Color.Transparent), c2, big * 0.82f), big * 0.82f, c2)
+            // Large translucent poster shapes and a dotted print texture.
+            rotate(-18f + v * 10f, pivot = Offset(w * 0.72f, h * 0.5f)) {
+                drawRoundRect(Color.White.copy(alpha = 0.10f), Offset(w * 0.56f, -h * 0.22f), Size(w * 0.25f, h * 1.45f), CornerRadius(w * 0.12f))
+                drawRoundRect(Color(0xFFFFD166).copy(alpha = 0.22f), Offset(w * 0.78f, -h * 0.12f), Size(w * 0.12f, h * 1.25f), CornerRadius(w * 0.08f))
+            }
+            val dot = 3.dp.toPx()
+            for (row in 0..7) for (col in 0..13) {
+                val x = w * 0.04f + col * w * 0.027f
+                val y = h * 0.12f + row * h * 0.105f
+                drawCircle(Color.White.copy(alpha = 0.12f), dot, Offset(x, y))
+            }
+            drawCircle(Color(0xFFFFD166).copy(alpha = 0.82f), w * 0.105f, Offset(w * (0.91f - v * 0.1f), h * 0.16f))
+            drawCircle(Color(0xFFFF5C8A).copy(alpha = 0.72f), w * 0.065f, Offset(w * 0.08f, h * 0.86f))
         }
     )
 }
@@ -397,7 +422,7 @@ internal fun AuroraBackdrop(modifier: Modifier = Modifier) {
 internal val StoryTop = 84.dp
 
 /**
- * Every slide sits in one of these: paper colour, grain, decor, brand mark.
+ * Every slide sits in one of these: paper colour, grain, decor, objects, brand mark.
  * The frame also records itself into a layer, so Share can turn the slide into a picture.
  */
 @Composable
@@ -410,13 +435,16 @@ internal fun SlideFrame(
 ) {
     val layer = rememberGraphicsLayer()
     SideEffect { register(layer) }
+    val look = LocalStoryLook.current
+    val palette = StoryPalettes.pick(onInk, look?.tone ?: seed)
     Box(
         Modifier.fillMaxSize()
             .drawWithContent { layer.record { this@drawWithContent.drawContent() }; drawLayer(layer) }
-            .background(if (onInk) StoryColors.Ink else StoryColors.Cream)
+            .storyBackdrop(palette, onInk)
             .paperGrain(onInk, seed)
     ) {
         DecorLayer(onInk, decor, seed)
+        StoryObjects(palette, onInk, seed)
         Row(
             Modifier.statusBarsPadding().padding(start = 20.dp, top = 23.dp).height(36.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -428,5 +456,8 @@ internal fun SlideFrame(
             Text("Chord", style = PosterStyle.copy(fontSize = 17.sp, letterSpacing = (-0.4).sp), color = if (onInk) StoryColors.Cream else StoryColors.Ink)
         }
         content()
+        look?.burstDelayMs?.let {
+            ConfettiBurst(listOf(palette.pop1, palette.pop2, palette.pop3, StoryColors.Cream), it, seed)
+        }
     }
 }

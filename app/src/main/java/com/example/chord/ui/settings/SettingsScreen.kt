@@ -142,9 +142,16 @@ fun SettingsScreen(onBack: () -> Unit, onLogin: () -> Unit, modifier: Modifier =
                     ActionRow("Glass look", "Back to default values", "Reset", AppSettings::resetGlassLook)
                 }
             }
-            // Manual key box only when the app has no built-in Last.fm server. Otherwise Connect does everything.
-            if (AppSettings.DEFAULT_SIGNER.isBlank()) LastFmSection()
-            LastFmScrobbleSection()
+            SettingsSection("YouTube Music") {
+                SwitchRow(
+                    "Sync plays",
+                    "Tells YouTube Music what you play here so its recommendations follow you. Needs sign-in.",
+                    AppSettings.ytSync,
+                    AppSettings::setYtSync,
+                )
+                InfoRow("Last sync", com.example.chord.playback.YtPlaySync.status.collectAsState().value)
+            }
+            ListenBrainzSection()
             SettingsSection("Feel") {
                 SwitchRow("Haptics", "Small vibrations on taps and swipes", HapticSettings.enabled, AppSettings::setHaptics)
             }
@@ -258,6 +265,14 @@ fun SettingsScreen(onBack: () -> Unit, onLogin: () -> Unit, modifier: Modifier =
             }
             MonochromeSection()
             AddonsSection()
+            SettingsSection("Profile") {
+                ActionRow(
+                    title = if (com.example.chord.data.profile.ProfileStore.isSet) com.example.chord.data.profile.ProfileStore.name else "Your profile",
+                    hint = "Name and avatar your friends see",
+                    action = if (com.example.chord.data.profile.ProfileStore.isSet) "Edit" else "Set up",
+                ) { com.example.chord.ui.AppOverlays.showProfile = true }
+            }
+            BackupSection()
             SettingsSection("Account") {
                 ActionRow(
                     title = if (signedIn) "Signed in to YouTube Music" else "YouTube Music",

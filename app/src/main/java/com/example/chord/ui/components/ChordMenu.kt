@@ -208,6 +208,7 @@ fun ChordMenuDivider() {
 }
 
 fun shareSong(context: Context, title: String, videoId: String) {
+    com.example.chord.data.achievements.Achievements.noteShare(context)
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, "$title\nhttps://music.youtube.com/watch?v=$videoId")
@@ -241,12 +242,14 @@ fun SongMenu(
     showPlay: Boolean = true,
     album: String? = null,
     onOpenAlbum: ((String) -> Unit)? = null,
+    /** Size of the thing the menu hangs from. A long-pressed cover passes its own size. */
+    anchorSize: androidx.compose.ui.unit.Dp = 40.dp,
 ) {
     var showInfo by remember { mutableStateOf(false) }
     if (showInfo) AudioPipelineDialog(song) { showInfo = false }
     var askQuality by remember { mutableStateOf(false) }
     if (askQuality) DownloadQualityDialog(listOf(song)) { askQuality = false }
-    ChordMenu(expanded, onDismiss) {
+    ChordMenu(expanded, onDismiss, anchorSize) {
         // Only runs while the menu is open.
         val context = LocalContext.current
         val store = remember { LibraryStore.get(context) }

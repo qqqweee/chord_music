@@ -37,7 +37,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -111,6 +113,13 @@ fun Shelf(
                     modifier = Modifier.padding(horizontal = PageGutter, vertical = 8.dp),
                 )
             }
+        }
+        return
+    }
+    if (shelf.style == ShelfStyle.FmRecs) {
+        Column(Modifier.padding(top = 18.dp)) {
+            SectionHeader(shelf.title, shelf.strapline)
+            FmRecsSection(shelf, onClick)
         }
         return
     }
@@ -712,12 +721,15 @@ private fun DialTile(
     modifier: Modifier,
 ) {
     val shape = RoundedCornerShape(14.dp)
+    val isSong = item.videoId != null && item.type == HomeItemType.Song
+    var menuOpen by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
             .padding(horizontal = 2.dp)
             .pressScale(
                 pressedScale = 0.97f,
+                onLongClick = if (isSong) ({ menuOpen = true }) else null,
                 onClick = { onClick(item) }
             )
     ) {
@@ -728,6 +740,9 @@ private fun DialTile(
                 .clip(shape)
                 .background(Color(0xFF1A1A1A))
         ) {
+            if (isSong && menuOpen) com.example.chord.ui.components.RowSongMenu(
+                item = item, anchorSize = 120.dp, onDismiss = { menuOpen = false }, onPlay = { onClick(item) },
+            )
             CoverImage(
                 item.thumbnailUrl,
                 500.dp,
@@ -893,11 +908,21 @@ private fun CardRow(
             val round = item.type == HomeItemType.Artist
             val shape = if (round) CircleShape else RoundedCornerShape(14.dp)
             val playing = item.videoId != null && item.videoId == nowPlayingId
+            // Press and hold a song card = song menu (play next, add to queue, playlist ...).
+            val isSong = item.videoId != null && item.type == HomeItemType.Song
+            var menuOpen by remember { mutableStateOf(false) }
             Column(
-                Modifier.width(size).pressScale(pressedScale = 0.96f, onClick = { onClick(item) }),
+                Modifier.width(size).pressScale(
+                    pressedScale = 0.96f,
+                    onLongClick = if (isSong) ({ menuOpen = true }) else null,
+                    onClick = { onClick(item) },
+                ),
                 horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start,
             ) {
                 Box {
+                    if (isSong && menuOpen) com.example.chord.ui.components.RowSongMenu(
+                        item = item, anchorSize = size, onDismiss = { menuOpen = false }, onPlay = { onClick(item) },
+                    )
                     val localReplayId = item.browseId?.removePrefix("mix:")
                     if (item.type == HomeItemType.Playlist && item.browseId?.startsWith("mix:") == true &&
                         (localReplayId == "onrepeat" || localReplayId == "alltime" || localReplayId?.startsWith("replay_") == true)) {

@@ -33,7 +33,7 @@ data class SearchSuggestion(
 )
 
 /** How Home draws a shelf. Auto = decide from the items. */
-enum class ShelfStyle { Auto, Hero, SpeedDial, Big, TopPicks }
+enum class ShelfStyle { Auto, Hero, SpeedDial, Big, TopPicks, FmRecs }
 
 /** What a Top Picks card is. Each kind has its own look in HomeShelves. */
 enum class PickKind { Item, NewRelease, Similar, Mood, Rotation }
@@ -76,6 +76,26 @@ data class PickCard(
     val mood: PickMood? = null,
 )
 
+enum class FmKind { Artist, Album, Track }
+
+/**
+ * One Last.fm style recommendation card. [note] is the green-badge line
+ * ("You've scrobbled X before, but not this release"). [item] is what a tap plays or opens.
+ */
+@androidx.compose.runtime.Immutable
+data class FmRec(
+    val kind: FmKind,
+    val title: String,
+    val artist: String,
+    val listeners: Long,
+    val tracks: Int,
+    val note: String?,
+    val item: HomeItem,
+) {
+    /** Stable id, used to remember a card you removed. */
+    val id: String get() = kind.name + "|" + (title + "|" + artist).lowercase().filter { it.isLetterOrDigit() || it == '|' }
+}
+
 @androidx.compose.runtime.Immutable
 data class HomeShelf(
     val title: String,
@@ -88,6 +108,8 @@ data class HomeShelf(
     val picks: List<PickCard> = emptyList(),
     /** Nested shelves are used by grouped Home sections such as the dedicated Last.fm area. */
     val children: List<HomeShelf> = emptyList(),
+    /** FmRecs only. */
+    val recs: List<FmRec> = emptyList(),
 )
 
 data class ArtistPage(
@@ -216,6 +238,53 @@ class HomeRepository {
     suspend fun browse(browseId: String): Result<JSONObject> = runCatching {
         ensureVisitorData()
         post("browse", emptyMap()) { put("browseId", browseId) }
+    }
+
+    /** YouTube's tracking links for one song. Needs sign-in. Pinging them is what puts a play into your YouTube Music history. */
+    data class PlayTracking(val playbackUrl: String, val watchtimeUrl: String?)
+
+    suspend fun playTracking(videoId: String): Result<PlayTracking?> = runCatching {
+        ensureVisitorData()
+        val root = post("player", emptyMap(), fast = true) {
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+            // Without this YouTube answers "UNPLAYABLE" and sends no tracking link.
+            put(
+                "playbackContext",
+                JSONObject().put("contentPlaybackContext", JSONObject().put("signatureTimestamp", signatureTimestamp())),
+            )
+        }
+        val t = root.optJSONObject("playbackTracking")
+        val playback = t?.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")?.takeIf { it.isNotBlank() }
+        val watch = t?.optJSONObject("videostatsWatchtimeUrl")?.optString("baseUrl")?.takeIf { it.isNotBlank() }
+        if (playback == null) {
+            val s = root.optJSONObject("playabilityStatus")
+            val why = s?.optString("reason").orEmpty().ifBlank { s?.optString("status").orEmpty() }
+            if (why.isNotBlank()) throw IOException(why)
+        }
+        playback?.let { PlayTracking(it, watch) }
+    }
+
+    /** YouTube's player version number: days since 1970. Two weeks back, so it is never ahead of the live player. */
+    private fun signatureTimestamp(): Int = (System.currentTimeMillis() / 86_400_000L).toInt() - 14
+
+    /** GET one tracking link with your login. [extra] = extra query like "&st=0&et=30". Throws on failure. */
+    suspend fun ping(baseUrl: String, cpn: String, extra: String = ""): Unit = withContext(Dispatchers.IO) {
+        val sep = if ('?' in baseUrl) "&" else "?"
+        val conn = URL("$baseUrl${sep}ver=2&c=WEB_REMIX&cpn=$cpn$extra").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 8_000
+            conn.readTimeout = 10_000
+            conn.setRequestProperty("User-Agent", UA)
+            conn.setRequestProperty("Origin", ORIGIN)
+            conn.setRequestProperty("Referer", "$ORIGIN/")
+            visitorData?.let { conn.setRequestProperty("X-Goog-Visitor-Id", it) }
+            com.example.chord.data.auth.AuthStore.apply(conn, ORIGIN)
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("HTTP $code")
+        } finally { conn.disconnect() }
     }
 
     /** Next page of a long playlist or album. */

@@ -16,6 +16,10 @@ object LastFmApi {
 
     data class Track(val title: String, val artist: String, val match: Double)
     data class Album(val title: String, val artist: String)
+    /** Name with how many times the listener played it. [plays] 0 = unknown. */
+    data class Counted(val title: String, val artist: String, val plays: Int)
+    /** Public numbers for one artist / album / track. [userPlays] only when a user was asked for. */
+    data class Stats(val listeners: Long, val userPlays: Int, val tracks: Int = 0)
 
     class ApiError(val code: Int, message: String) : IOException(message)
 
@@ -138,6 +142,74 @@ object LastFmApi {
         }
         return out
     }
+
+
+    // ---------- recommendations (built from read-only calls; Last.fm has no public "recommended" endpoint) ----------
+
+    /** Artists with play counts. [period]: 7day, 1month, 6month, 12month, overall. */
+    suspend fun userTopArtistsCounted(key: String, user: String, period: String, limit: Int = 20): List<Counted> {
+        val r = call(key, "user.gettopartists", mapOf("user" to user, "period" to period, "limit" to "$limit"))
+        return list(r.optJSONObject("topartists")?.opt("artist")).mapNotNull { a ->
+            val name = a.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            Counted(name, name, a.optString("playcount", "0").toIntOrNull() ?: 0)
+        }
+    }
+
+    /** Tracks with play counts. Used for "On repeat" (7day). */
+    suspend fun userTopTracksCounted(key: String, user: String, period: String, limit: Int = 30): List<Counted> {
+        val r = call(key, "user.gettoptracks", mapOf("user" to user, "period" to period, "limit" to "$limit"))
+        return list(r.optJSONObject("toptracks")?.opt("track")).mapNotNull { t ->
+            val title = t.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val ao = t.optJSONObject("artist")
+            val artist = ao?.optString("name")?.takeIf { it.isNotBlank() } ?: ao?.optString("#text").orEmpty()
+            if (artist.isBlank()) return@mapNotNull null
+            Counted(title, artist, t.optString("playcount", "0").toIntOrNull() ?: 0)
+        }
+    }
+
+    /** Every album title the listener already has in their charts. Lets us say "not this release". */
+    suspend fun userKnownAlbums(key: String, user: String, limit: Int = 200): Set<String> {
+        val r = call(key, "user.gettopalbums", mapOf("user" to user, "period" to "overall", "limit" to "$limit"))
+        return list(r.optJSONObject("topalbums")?.opt("album")).mapNotNull { a ->
+            val title = a.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val artist = a.optJSONObject("artist")?.optString("name").orEmpty()
+            nameKey(title, artist)
+        }.toSet()
+    }
+
+    suspend fun artistTopAlbums(key: String, artist: String, limit: Int = 6): List<Album> {
+        val r = call(key, "artist.gettopalbums", mapOf("artist" to artist, "limit" to "$limit", "autocorrect" to "1"))
+        return list(r.optJSONObject("topalbums")?.opt("album")).mapNotNull { a ->
+            val title = a.optString("name").takeIf { it.isNotBlank() && it != "(null)" } ?: return@mapNotNull null
+            Album(title, artist)
+        }
+    }
+
+    suspend fun artistStats(key: String, artist: String, user: String): Stats {
+        val r = call(key, "artist.getinfo", mapOf("artist" to artist, "username" to user, "autocorrect" to "1"))
+        val st = r.optJSONObject("artist")?.optJSONObject("stats")
+        return Stats(st?.optString("listeners", "0")?.toLongOrNull() ?: 0L, st?.optString("userplaycount", "0")?.toIntOrNull() ?: 0)
+    }
+
+    suspend fun albumStats(key: String, album: Album, user: String): Stats {
+        val r = call(key, "album.getinfo", mapOf("artist" to album.artist, "album" to album.title, "username" to user, "autocorrect" to "1"))
+        val a = r.optJSONObject("album")
+        return Stats(
+            a?.optString("listeners", "0")?.toLongOrNull() ?: 0L,
+            a?.optString("userplaycount", "0")?.toIntOrNull() ?: 0,
+            list(a?.optJSONObject("tracks")?.opt("track")).size,
+        )
+    }
+
+    suspend fun trackStats(key: String, artist: String, title: String, user: String): Stats {
+        val r = call(key, "track.getinfo", mapOf("artist" to artist, "track" to title, "username" to user, "autocorrect" to "1"))
+        val t = r.optJSONObject("track")
+        return Stats(t?.optString("listeners", "0")?.toLongOrNull() ?: 0L, t?.optString("userplaycount", "0")?.toIntOrNull() ?: 0)
+    }
+
+    /** Lowercase, letters and digits only. Same album written two ways still matches. */
+    fun nameKey(title: String, artist: String): String =
+        (title + "|" + artist).lowercase().filter { it.isLetterOrDigit() || it == '|' }
 
     // ---------- scrobbling ----------
     // Writes need a signature made with the shared secret. The secret lives only on the signer server

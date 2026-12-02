@@ -1,4 +1,4 @@
-package com.example.chord.playback.addon
+package com.example.chord.test
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

@@ -6,6 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.chord.data.auth.AuthStore
 import com.example.chord.data.history.HistoryStore
 import com.example.chord.data.lastfm.LastFmApi
+import com.example.chord.data.lastfm.LastFmRecs
+import com.example.chord.data.home.FmKind
+import com.example.chord.data.home.FmRec
 import com.example.chord.data.settings.AppSettings
 import com.example.chord.data.home.HomeItem
 import com.example.chord.data.home.HomeItemType
@@ -136,32 +139,13 @@ private fun List<Mix>.toShelves(lastFmProfile: List<HomeShelf>): List<HomeShelf>
         fm.filter(matches).takeIf { it.isNotEmpty() }
             ?.let { HomeShelf(title, strap, it.map(::item), false, true, ShelfStyle.Big) }
 
-    val lastFmChildren = buildList {
-        addAll(lastFmProfile)
-        fmShelf("Discover & similar artists", "New music based on your listening", {
-            it.id == "fm_discover" || it.id.startsWith("fm_like")
-        })?.let(::add)
-        fmShelf("Your listening charts", "Tracks you played most on Last.fm", {
-            it.id == "fm_week_chart" || it.id == "fm_month_chart"
-        })?.let(::add)
-        fmShelf("Artist rotation", "Top tracks from artists in your rotation", {
-            it.id == "fm_artist_rotation"
-        })?.let(::add)
-        fmShelf("Album replays", "Tracks from albums in your Last.fm chart", {
-            it.id.startsWith("fm_album_")
-        })?.let(::add)
-        fmShelf("Track radio", "More music related to tracks you love", {
-            it.id.startsWith("fm_track_radio_")
-        })?.let(::add)
-        fmShelf("Imported profile mixes", "Music imported from a Last.fm profile", {
-            it.id.startsWith("fm_imp_")
-        })?.let(::add)
-    }
+    // Only real Last.fm data lives in this section now: recommendations, On repeat, your artists, albums, tracks.
+    // The phone-made Last.fm mixes (discover, charts, rotation, album replays, track radio) are gone.
+    val lastFmChildren = lastFmProfile
 
     return listOfNotNull(
         localShelf("Daily mixes", "Made on your phone from what you play", MixGroup.Daily),
         localShelf("Mood mixes", "Your songs, sorted by feel", MixGroup.Mood),
-        localShelf("Your replays", "Your listening, replayed", MixGroup.Replay),
         HomeShelf(
             title = "Last.fm",
             strapline = "Your listening profile, charts and discoveries",
@@ -186,11 +170,28 @@ private fun HomeShelf.styled(): HomeShelf =
  * Only when signed in (YouTube knows you). Null = keep the local speed dial.
  */
 private fun remoteDial(remote: List<HomeShelf>, local: List<HomeShelf>): HomeShelf? {
-    val yt = remote.filter { it.isYt("quick picks", "listen again") }
-        .flatMap { it.items }.filter { it.videoId != null }
-    if (yt.size < 6) return null
+    fun songs(shelves: List<HomeShelf>) = shelves.flatMap { it.items }.filter { it.videoId != null }
+    val quick = songs(remote.filter { it.isYt("quick picks") })
+    val again = songs(remote.filter { it.isYt("listen again") })
+    // Third page: songs from the other YouTube shelves (new releases, trending, from your library...).
+    val other = songs(remote.filter { !it.local && !it.isYt("quick picks", "listen again") && it.style != ShelfStyle.Hero })
+    if (quick.size + again.size < 6) return null
     val mine = local.firstOrNull { it.style == ShelfStyle.SpeedDial }?.items.orEmpty()
-    val items = (yt + mine).distinctBy { it.videoId }.take(18)
+    val spare = quick + again + other + mine
+
+    // Each page gets its own source first, then fills from the rest so no page is short.
+    // 9 + 9 + 8 tiles; the surprise tile is added after them as tile 27.
+    val used = HashSet<String>()
+    fun page(primary: List<HomeItem>, n: Int): List<HomeItem> {
+        val out = ArrayList<HomeItem>(n)
+        for (i in primary + spare) {
+            val id = i.videoId ?: continue
+            if (used.add(id)) out += i
+            if (out.size == n) break
+        }
+        return out
+    }
+    val items = page(quick, 9) + page(again, 9) + page(other, 8)
     return HomeShelf("Speed dial", "", items, false, true, ShelfStyle.SpeedDial)
 }
 
@@ -286,10 +287,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 },
                 lastFmProfile,
             ) { disc, profileShelves ->
-                disc.copy(mixes = disc.mixList.toShelves(profileShelves))
+                disc.copy(mixes = emptyList())
             },
         ) { n, local0, more, mix, disc ->
-            var local = local0.withMixedPicks(mix, disc.forgotten, disc.mood, disc.rotation, disc.fresh)
+            var local = local0.filter { it.style == ShelfStyle.TopPicks || it.style == ShelfStyle.SpeedDial }.withMixedPicks(mix, disc.forgotten, disc.mood, disc.rotation, disc.fresh)
             val signedIn = AuthStore.signedIn.value
             val localDial = local.firstOrNull { it.style == ShelfStyle.SpeedDial }
 
@@ -319,7 +320,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             n.copy(
                 // Show history at once, do not wait for network.
                 loading = n.loading && local.isEmpty(),
-                shelves = (local + more + remoteShelves.withReplay()).distinctBy { it.stableKey() }.noRepeats().arranged(),
+                shelves = (local + remoteShelves.withReplay()).distinctBy { it.stableKey() }.noRepeats().arranged(),
             )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState())
 
@@ -339,13 +340,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Home came on screen. Reload if the YouTube part is old. */
     fun onShown() {
-        MixEngine.ensure()
         if (System.currentTimeMillis() - loadedAt > STALE_MS && !net.value.loading) refresh()
     }
 
     fun refresh() {
-        MixEngine.ensure(force = true)
-        loadLastFmProfile(force = false)
         history.reshuffle()
         val rotation = pickRefresh.value + 1
         pickRefresh.value = rotation
@@ -382,110 +380,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
      * of refreshing YouTube shelves or the local mixes.
      */
     fun refreshLastFm() {
-        MixEngine.refreshLastFm()
-        loadLastFmProfile(force = true)
-    }
-
-    /** Build real profile shelves from Last.fm and resolve tracks to playable YouTube items. */
-    private fun loadLastFmProfile(force: Boolean) {
-        val key = AppSettings.lastFmKey
-        val user = AppSettings.lastFmUser.ifBlank { AppSettings.lastFmImportUser }
-        if (key.isBlank() || user.isBlank()) {
-            lastFmProfileJob?.cancel()
-            lastFmProfileJob = null
-            lastFmProfileLoadedAt = 0L
-            lastFmProfileIdentity = ""
-            lastFmProfile.value = emptyList()
-            return
-        }
-        val now = System.currentTimeMillis()
-        val identity = "$user|${key.hashCode()}"
-        if (!force && identity == lastFmProfileIdentity && now - lastFmProfileLoadedAt < 30 * 60_000L) return
-        if (!force && lastFmProfileJob?.isActive == true) return
-
-        lastFmProfileJob?.cancel()
-        lastFmProfileJob = viewModelScope.launch {
-            val profile = runCatching {
-                data class ProfileData(
-                    val artists: List<String>,
-                    val albums: List<LastFmApi.Album>,
-                    val topTracks: List<LastFmApi.Track>,
-                    val recentTracks: List<LastFmApi.Track>,
-                )
-                val data = coroutineScope {
-                    val a = async { runCatching { LastFmApi.userTopArtists(key, user, "1month", 6) }.getOrDefault(emptyList()) }
-                    val b = async { runCatching { LastFmApi.userTopAlbums(key, user, "1month", 6) }.getOrDefault(emptyList()) }
-                    val t = async { runCatching { LastFmApi.userTopTracks(key, user, "overall", 12) }.getOrDefault(emptyList()) }
-                    val r = async { runCatching { LastFmApi.userRecentTracks(key, user, 12) }.getOrDefault(emptyList()) }
-                    ProfileData(a.await(), b.await(), t.await(), r.await())
-                }
-                val artistNames = data.artists
-                val albumData = data.albums
-                val topTrackData = data.topTracks
-                val recentTrackData = data.recentTracks
-
-                val artistItems = coroutineScope {
-                    artistNames.map { name ->
-                        async {
-                            repo.search(name, SearchTab.Artists.params).getOrNull().orEmpty()
-                                .asSequence()
-                                .filter { it.type == HomeItemType.Artist && !it.browseId.isNullOrBlank() }
-                                .map { it to lastFmNameScore(name, it.title) }
-                                .filter { it.second >= 0.50 }
-                                .maxByOrNull { it.second }
-                                ?.first
-                        }
-                    }.awaitAll().filterNotNull().distinctBy { it.browseId }
-                }
-                val albumItems = coroutineScope {
-                    albumData.map { album ->
-                        async {
-                            repo.search("${album.title} ${album.artist}", SearchTab.Albums.params).getOrNull().orEmpty()
-                                .asSequence()
-                                .filter { it.type == HomeItemType.Album && !it.browseId.isNullOrBlank() }
-                                .map { item ->
-                                    val titleScore = lastFmNameScore(album.title, item.title)
-                                    val artistScore = if (album.artist.isBlank()) 0.5
-                                        else lastFmNameScore(album.artist, item.subtitle)
-                                    item to (titleScore * 2.0 + artistScore)
-                                }
-                                .filter { (item, score) ->
-                                    lastFmNameScore(album.title, item.title) >= 0.50 &&
-                                        (album.artist.isBlank() || lastFmNameScore(album.artist, item.subtitle) >= 0.30)
-                                }
-                                .maxByOrNull { it.second }
-                                ?.first
-                        }
-                    }.awaitAll().filterNotNull().distinctBy { it.browseId }
-                }
-                val topSongs = MixEngine.resolveLastFmTracks(topTrackData).map {
-                    HomeItem(it.title, it.details, it.thumbnailUrl, it.videoId, null, HomeItemType.Song)
-                }
-                val recentSongs = MixEngine.resolveLastFmTracks(recentTrackData).map {
-                    HomeItem(it.title, it.details, it.thumbnailUrl, it.videoId, null, HomeItemType.Song)
-                }
-
-                buildList {
-                    if (artistItems.isNotEmpty()) add(
-                        HomeShelf("Your top artists", "Your most-played artists this month", artistItems, false, true, ShelfStyle.Auto)
-                    )
-                    if (albumItems.isNotEmpty()) add(
-                        HomeShelf("Your top albums", "Albums you've returned to this month", albumItems, false, true, ShelfStyle.Big)
-                    )
-                    if (topSongs.isNotEmpty()) add(
-                        HomeShelf("All-time top tracks", "Your most-played tracks on Last.fm", topSongs, true, true, ShelfStyle.Auto)
-                    )
-                    if (recentSongs.isNotEmpty()) add(
-                        HomeShelf("Recently played on Last.fm", "Your latest scrobbles", recentSongs, true, true, ShelfStyle.Auto)
-                    )
-                }
-            }.getOrDefault(emptyList())
-
-            currentCoroutineContext().ensureActive()
-            lastFmProfile.value = profile
-            lastFmProfileIdentity = identity
-            lastFmProfileLoadedAt = System.currentTimeMillis()
-        }
     }
 
     /** Replay often sits on page 2 or 3 of YouTube Home. Fetch up to 3 more pages without scrolling. */
@@ -525,7 +419,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 picks.value = picksFor(names, rotation)
                 if (names != previousNames) {
                     previousNames = names
-                    extra.value = if (names.isEmpty()) emptyList() else moreLike(names.first())
+                    extra.value = emptyList()
                 }
             }
         }
@@ -540,18 +434,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** For each top artist: the real artist page item + two albums. */
     private suspend fun picksFor(names: List<String>, rotation: Int): List<HomeItem> = coroutineScope {
-        // Blend Last.fm's monthly artist chart with local listening history.
-        val fmData = if (AppSettings.lastFmOn && AppSettings.lastFmUser.isNotBlank()) {
-            runCatching {
-                coroutineScope {
-                    val artists = async { LastFmApi.userTopArtists(AppSettings.lastFmKey, AppSettings.lastFmUser, "1month", 8) }
-                    val albums = async { LastFmApi.userTopAlbums(AppSettings.lastFmKey, AppSettings.lastFmUser, "1month", 8) }
-                    artists.await() to albums.await()
-                }
-            }.getOrNull()
-        } else null
-        val fmNames = fmData?.first.orEmpty()
-        val orderedNames = (names + fmNames).distinctBy { it.lowercase() }.rotated(rotation).take(6)
+        val orderedNames = names.distinctBy { it.lowercase() }.rotated(rotation).take(6)
         val artistAndAlbumItems = orderedNames.map { n ->
             async {
                 val artist = repo.search(n, SearchTab.Artists.params).getOrNull()
@@ -565,14 +448,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 listOfNotNull(artist) + albums
             }
         }.awaitAll().flatten()
-        val fmAlbumItems = fmData?.second.orEmpty().map { album ->
-            async {
-                repo.search(album.title, SearchTab.Albums.params).getOrNull().orEmpty()
-                    .firstOrNull { it.type == HomeItemType.Album && it.browseId != null &&
-                        (it.title.equals(album.title, true) || it.title.contains(album.title, true)) }
-            }
-        }.awaitAll().filterNotNull()
-        (artistAndAlbumItems + fmAlbumItems).distinctBy { it.browseId ?: it.title }
+        artistAndAlbumItems.distinctBy { it.browseId ?: it.title }
     }
 
     private fun <T> List<T>.rotated(amount: Int): List<T> {
@@ -605,7 +481,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             val found = coroutineScope {
                 seeds.map { seed ->
                     async {
-                        runCatching { music.getRadioPage(seed.videoId.orEmpty(), null, blend = false).songs }.getOrDefault(emptyList())
+                        runCatching { music.getRadioPage(seed.videoId.orEmpty()).songs }.getOrDefault(emptyList())
                     }
                 }.awaitAll()
             }

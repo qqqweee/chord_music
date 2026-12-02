@@ -2,6 +2,11 @@ package com.example.chord.ui.detail
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,6 +47,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -193,6 +199,11 @@ fun DetailScreen(
     }
     val canPlay = songs.isNotEmpty()
 
+    // Result of the Sync button.
+    androidx.compose.runtime.LaunchedEffect(vm) {
+        vm.messages.collect { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+    }
+
     Box(
         modifier
             .fillMaxSize()
@@ -264,6 +275,9 @@ fun DetailScreen(
             query = query,
             sort = sort,
             canPlay = canPlay,
+            syncing = state.loading || state.loadingMore || state.refreshing,
+            // Playlists only (Liked songs too). Albums do not change.
+            onSync = if (isAlbum) null else vm::refresh,
             onBack = onBack,
             onQuery = { query = it },
             onSearching = { on -> searching = on; if (!on) query = "" },
@@ -337,6 +351,8 @@ private fun TopControls(
     query: String,
     sort: TrackSort,
     canPlay: Boolean,
+    syncing: Boolean,
+    onSync: (() -> Unit)?,
     onBack: () -> Unit,
     onQuery: (String) -> Unit,
     onSearching: (Boolean) -> Unit,
@@ -399,6 +415,8 @@ private fun TopControls(
                         .border(0.7.dp, Hairline, pill),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (onSync != null) SyncPillIcon(syncing, onSync)
+
                     PillIcon(Icons.Rounded.Search, "Search") { onSearching(true) }
 
                     var sortOpen by remember { mutableStateOf(false) }
@@ -449,6 +467,25 @@ private fun PillIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
         Modifier.size(width = 48.dp, height = ControlSize).clip(CircleShape).pressScale(pressedScale = 0.88f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, label, tint = Color.White, modifier = Modifier.size(22.dp)) }
+}
+
+/** Sync button. The icon turns while songs are loading. */
+@Composable
+private fun SyncPillIcon(syncing: Boolean, onClick: () -> Unit) {
+    val angle = if (syncing) {
+        rememberInfiniteTransition(label = "sync").animateFloat(
+            0f, -360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "spin",
+        )
+    } else null
+    Box(
+        Modifier.size(width = 48.dp, height = ControlSize).clip(CircleShape).pressScale(pressedScale = 0.88f, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Rounded.Sync, "Sync playlist", tint = Color.White,
+            modifier = Modifier.size(22.dp).graphicsLayer { rotationZ = angle?.value ?: 0f },
+        )
+    }
 }
 
 // ---- Header -------------------------------------------------------------------
@@ -611,11 +648,12 @@ private fun TrackRow(
     onClick: () -> Unit,
     onOpenAlbum: () -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth()
                 .background(if (playing) Color.White.copy(alpha = 0.06f) else Color.Transparent)
-                .pressScale(pressedScale = 0.985f, haptic = false, onClick = onClick)
+                .pressScale(pressedScale = 0.985f, haptic = false, onLongClick = { menuOpen = true }, onClick = onClick)
                 .padding(start = Gutter, end = 6.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -648,7 +686,7 @@ private fun TrackRow(
                 Spacer(Modifier.width(10.dp))
                 Text(track.duration, color = Dim, fontSize = 12.sp)
             }
-            TrackMenu(track, fallbackThumb, albumName, onClick, onOpenAlbum)
+            TrackMenu(track, fallbackThumb, albumName, onClick, onOpenAlbum, open = menuOpen, onOpenChange = { menuOpen = it })
         }
         if (divider) Box(
             Modifier.padding(start = if (showNumber) Gutter + NumberCol + 6.dp else Gutter + RowArt + 12.dp)
@@ -664,18 +702,20 @@ private fun TrackMenu(
     albumName: String?,
     onPlay: () -> Unit,
     onOpenAlbum: () -> Unit,
+    /** Open state lives in the row so press and hold on the row can open it too. */
+    open: Boolean,
+    onOpenChange: (Boolean) -> Unit,
 ) {
     val moreFromArtist = LocalOnSearchArtist.current
     val addToPlaylist = LocalAddToPlaylist.current
-    var open by remember { mutableStateOf(false) }
     Box {
         Box(
-            Modifier.size(36.dp).clip(CircleShape).clickable { open = true },
+            Modifier.size(36.dp).clip(CircleShape).clickable { onOpenChange(true) },
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Rounded.MoreVert, "More", tint = Dim, modifier = Modifier.size(20.dp)) }
         SongMenu(
             expanded = open,
-            onDismiss = { open = false },
+            onDismiss = { onOpenChange(false) },
             song = Song(track.title, track.artist, track.videoId, track.thumbnailUrl ?: fallbackThumb),
             onPlay = onPlay,
             onAddToPlaylist = addToPlaylist,

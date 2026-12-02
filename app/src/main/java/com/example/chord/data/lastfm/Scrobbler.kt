@@ -10,6 +10,7 @@ import android.util.Base64
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import com.example.chord.data.history.HistoryStore
+import com.example.chord.data.listenbrainz.ListenBrainzApi
 import com.example.chord.data.settings.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,21 +34,18 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Scrobbles what the Media3 player plays. Follows Last.fm's rules:
+ * Scrobbles what the Media3 player plays to ListenBrainz (free, user-token based).
  *  - now playing is sent when a track starts;
  *  - a track counts after it was PLAYED for half its length or 4 minutes (whichever is first), and only if it is over 30 s;
  *  - the timestamp is when the track started; seeking and pausing do not count as play time;
- *  - batches of up to 50, entries older than 14 days are dropped (Last.fm rejects them).
- * Every scrobble goes to a file first, then is sent. Offline, dead session or app killed: it stays in the file and goes out later.
+ *  - batches of up to 50.
+ * Every scrobble goes to a file first, then is sent. Offline, bad token or app killed: it stays in the file and goes out later.
+ * (Object name and package kept from the Last.fm version so the rest of the app did not change.)
  */
 object Scrobbler {
     private const val FILE = "scrobble_queue.json"
-    private const val MAX_AGE_SEC = 14 * 86_400L
+    private const val MAX_AGE_SEC = 90 * 86_400L
     private const val MAX_QUEUE = 3_000
-    /** Last.fm codes that mean the session is dead: auth failed, invalid session, bad token. */
-    private val SESSION = setOf(4, 9, 14, 15)
-    /** Last.fm codes that mean "try again later": operation failed, service offline, temp error, rate limit. */
-    private val RETRY = setOf(8, 11, 16, 29)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
@@ -60,8 +58,14 @@ object Scrobbler {
     /** Scrobbles waiting to be sent. */
     val pending: StateFlow<Int> = _pending.asStateFlow()
     private val _expired = MutableStateFlow(false)
-    /** Last.fm refused the session. Scrobbles keep queuing until the user signs in again. */
+    /** ListenBrainz refused the token. Scrobbles keep queuing until the user pastes a good token again. */
     val expired: StateFlow<Boolean> = _expired.asStateFlow()
+    private val _progress = MutableStateFlow("Nothing played yet")
+    /** How long until the current song counts. */
+    val progress: StateFlow<String> = _progress.asStateFlow()
+    private val _status = MutableStateFlow("Nothing sent yet")
+    /** Plain-words result of the last send. Shown in Settings so you can check it works. */
+    val status: StateFlow<String> = _status.asStateFlow()
 
     fun init(c: Context) {
         if (ctx != null) return
@@ -83,24 +87,29 @@ object Scrobbler {
         netCb = null
     }
 
-    /** After a fresh sign-in. */
+    /** After a fresh connect. */
     fun signedIn() { _expired.value = false; flush() }
 
-    /** Sign out: forget the session and drop what was queued for that account. */
+    /** Disconnect: forget the token and drop what was queued. */
     fun signOut() {
-        AppSettings.setLastFmSession("", "")
+        AppSettings.setListenBrainz("", "")
         _expired.value = false
+        _progress.value = "Nothing played yet"
+        _status.value = "Nothing sent yet"
         scope.launch { lock.withLock { save(emptyList()) } }
     }
 
     // ---------------- tracking ----------------
 
-    private fun wanted() = AppSettings.scrobbleOn || _expired.value
+    private fun wanted() = AppSettings.lbOn || _expired.value
 
     private suspend fun track(player: Player) {
         var gen = 0
         val l = object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { gen++ }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // Same song swapped to a new stream is not a new play. A new song is caught by its id.
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) gen++
+            }
         }
         player.addListener(l)
         try {
@@ -135,7 +144,12 @@ object Scrobbler {
                     d > 0 -> minOf(d / 2, 240_000L)
                     else -> 240_000L
                 }
-                if (!done && played >= need) { done = true; enqueue(LastFmApi.Scrobble(artist, title, startTs, sec)) }
+                if (!done && played >= need) { done = true; enqueue(ListenBrainzApi.Listen(artist, title, startTs, sec)) }
+                _progress.value = when {
+                    done -> "\"$title\" counted"
+                    need == Long.MAX_VALUE -> "\"$title\" is too short to count"
+                    else -> "\"$title\" counts in ${(need - played + 999) / 1000} s"
+                }
             }
         } finally {
             player.removeListener(l)
@@ -143,11 +157,11 @@ object Scrobbler {
     }
 
     private fun nowPlaying(artist: String, title: String, sec: Int) {
-        val signer = AppSettings.lastFmSigner; val sk = AppSettings.lastFmSession
-        if (signer.isBlank() || sk.isBlank()) return
+        val token = AppSettings.lbToken
+        if (token.isBlank()) return
         scope.launch {
-            runCatching { LastFmApi.nowPlaying(signer, sk, artist, title, sec) }
-                .onFailure { if (it is LastFmApi.ApiError && it.code in SESSION) expire() }
+            runCatching { ListenBrainzApi.nowPlaying(token, artist, title, sec) }
+                .onFailure { if (it is ListenBrainzApi.ApiError && it.code == 401) expire() }
         }
     }
 
@@ -155,18 +169,18 @@ object Scrobbler {
 
     private fun file() = ctx?.let { File(it.filesDir, FILE) }
 
-    private fun load(): MutableList<LastFmApi.Scrobble> {
+    private fun load(): MutableList<ListenBrainzApi.Listen> {
         val f = file()?.takeIf { it.exists() } ?: return mutableListOf()
         return runCatching {
             val a = JSONArray(f.readText())
             (0 until a.length()).map { i ->
                 val o = a.getJSONObject(i)
-                LastFmApi.Scrobble(o.getString("a"), o.getString("t"), o.getLong("ts"), o.optInt("d"))
+                ListenBrainzApi.Listen(o.getString("a"), o.getString("t"), o.getLong("ts"), o.optInt("d"))
             }.toMutableList()
         }.getOrDefault(mutableListOf())
     }
 
-    private fun save(list: List<LastFmApi.Scrobble>) {
+    private fun save(list: List<ListenBrainzApi.Listen>) {
         val f = file() ?: return
         runCatching {
             val a = JSONArray()
@@ -178,7 +192,7 @@ object Scrobbler {
         _pending.value = list.size
     }
 
-    private fun enqueue(s: LastFmApi.Scrobble) {
+    private fun enqueue(s: ListenBrainzApi.Listen) {
         scope.launch {
             lock.withLock {
                 val cur = load()
@@ -192,7 +206,7 @@ object Scrobbler {
         }
     }
 
-    private suspend fun remove(done: List<LastFmApi.Scrobble>) = lock.withLock { save(load().filterNot { it in done }) }
+    private suspend fun remove(done: List<ListenBrainzApi.Listen>) = lock.withLock { save(load().filterNot { it in done }) }
 
     // ---------------- sending ----------------
 
@@ -205,8 +219,8 @@ object Scrobbler {
     private suspend fun drain() {
         var wait = 30_000L
         while (true) {
-            val signer = AppSettings.lastFmSigner; val sk = AppSettings.lastFmSession
-            if (signer.isBlank() || sk.isBlank()) return
+            val token = AppSettings.lbToken
+            if (token.isBlank()) return
             val now = System.currentTimeMillis() / 1000
             val batch = lock.withLock {
                 val all = load()
@@ -215,13 +229,15 @@ object Scrobbler {
                 fresh.take(50)
             }
             if (batch.isEmpty()) return
-            val err = runCatching { LastFmApi.scrobble(signer, sk, batch) }.exceptionOrNull()
+            val err = runCatching { ListenBrainzApi.submit(token, batch) }.exceptionOrNull()
+            val code = (err as? ListenBrainzApi.ApiError)?.code
             when {
-                err == null -> { remove(batch); wait = 30_000L }
-                err is LastFmApi.ApiError && err.code in SESSION -> { expire(); return }
-                err is LastFmApi.ApiError && err.code == 6 -> sendOneByOne(signer, sk, batch)   // a bad entry in the batch
-                err is LastFmApi.ApiError && err.code !in RETRY -> return                        // key or signer problem: keep the queue
-                else -> {                                                                         // offline or Last.fm busy
+                err == null -> { remove(batch); wait = 30_000L; _status.value = "Sent \"${batch.last().title}\"" }
+                code == 401 -> { expire(); return }                               // token refused
+                code == 400 -> sendOneByOne(token, batch)                         // a bad entry in the batch
+                code != null && code != 429 && code < 500 -> { failed(err); return }   // other client error: keep the queue
+                else -> {                                                          // offline, rate limited or ListenBrainz busy
+                    failed(err)
                     waiting = true
                     try { delay(wait) } finally { waiting = false }
                     wait = minOf(wait * 2, 600_000L)
@@ -230,19 +246,27 @@ object Scrobbler {
         }
     }
 
-    private suspend fun sendOneByOne(signer: String, sk: String, batch: List<LastFmApi.Scrobble>) {
+    private suspend fun sendOneByOne(token: String, batch: List<ListenBrainzApi.Listen>) {
         for (s in batch) {
-            val e = runCatching { LastFmApi.scrobble(signer, sk, listOf(s)) }.exceptionOrNull()
-            if (e == null || (e is LastFmApi.ApiError && e.code == 6)) { remove(listOf(s)); continue }
-            waiting = true                                   // network or Last.fm trouble: wait, then the caller loops again
+            val e = runCatching { ListenBrainzApi.submit(token, listOf(s)) }.exceptionOrNull()
+            if (e == null) { remove(listOf(s)); _status.value = "Sent \"${s.title}\""; continue }
+            if (e is ListenBrainzApi.ApiError && e.code == 400) {
+                remove(listOf(s)); _status.value = "ListenBrainz rejected \"${s.title}\": ${e.message}"; continue
+            }
+            failed(e)
+            waiting = true                                   // network or ListenBrainz trouble: wait, then the caller loops again
             try { delay(30_000L) } finally { waiting = false }
             return
         }
     }
 
+    private fun failed(e: Throwable?) {
+        _status.value = "Not sent yet: ${e?.message ?: "no connection"}"
+    }
+
     private fun expire() {
         _expired.value = true
-        AppSettings.setLastFmSession("", AppSettings.lastFmUser)
+        AppSettings.setListenBrainz("", AppSettings.lbUser)
     }
 
     private fun watchNetwork() {

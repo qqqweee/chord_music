@@ -75,6 +75,7 @@ import com.example.chord.ui.home.Shelf
 import androidx.compose.ui.graphics.Brush
 import com.example.chord.data.home.SearchSuggestion
 import com.example.chord.ui.components.CoverImage
+import com.example.chord.ui.components.pressScale
 import com.example.chord.ui.components.NowPlayingOverlay
 import com.example.chord.ui.components.MediaRow
 import androidx.compose.foundation.lazy.LazyRow
@@ -89,6 +90,28 @@ private val Dim = Color.White.copy(alpha = 0.58f)
 private val Fill = Color.White.copy(alpha = 0.10f)
 private val Accent = Color(0xFFFF4D6D)
 private val KINDS = setOf("song", "video", "single", "album", "ep")
+
+/** Songs shown while typing. */
+private const val SONGS_MAX = 6
+
+/**
+ * A list of results plus the exact text it was fetched for.
+ * Typing is faster than the network: without the tag a late answer for "ar" would be drawn under "arijit".
+ */
+private class Answer<T>(val query: String, val items: List<T>)
+
+/**
+ * Rows to draw for [typed]. An answer for exactly this text is shown whole. An older one is shown only
+ * for the rows that still contain every typed word, so nothing unrelated stays on screen while the new answer loads.
+ */
+private fun <T> Answer<T>.visible(typed: String, text: (T) -> String): List<T> {
+    if (query.equals(typed, ignoreCase = true)) return items
+    val words = typed.lowercase().split(' ').filter { it.isNotBlank() }
+    return items.filter { item ->
+        val hay = text(item).lowercase()
+        words.all { it in hay }
+    }
+}
 
 class SearchHistoryStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("search_history", Context.MODE_PRIVATE)
@@ -142,7 +165,8 @@ fun SearchContent(
     val focusRequester = remember { FocusRequester() }
 
     var history by remember { mutableStateOf(store.load()) }
-    var suggestions by remember { mutableStateOf(emptyList<SearchSuggestion>()) }
+    // Every answer remembers which typed text it was fetched for. See Answer below.
+    var suggestions by remember { mutableStateOf(Answer("", emptyList<SearchSuggestion>())) }
 
     fun submit(text: String) {
         val q = text.trim()
@@ -163,18 +187,19 @@ fun SearchContent(
     }
 
     LaunchedEffect(query) {
-        if (query.isBlank() || query.trim() == submitted) { suggestions = emptyList(); return@LaunchedEffect }
+        val q = query.trim()
+        if (q.isBlank() || q == submitted) { suggestions = Answer("", emptyList()); return@LaunchedEffect }
         delay(160)
-        repo.suggestions(query.trim()).onSuccess { suggestions = it }
+        repo.suggestions(q).onSuccess { suggestions = Answer(q, it) }
     }
 
     // Real search while typing: songs WITH artist, plus artists, albums, playlists.
-    var live by remember { mutableStateOf(emptyList<HomeItem>()) }
+    var live by remember { mutableStateOf(Answer("", emptyList<HomeItem>())) }
     LaunchedEffect(query) {
-        if (query.isBlank() || query.trim() == submitted) { live = emptyList(); return@LaunchedEffect }
+        val q = query.trim()
+        if (q.isBlank() || q == submitted) { live = Answer("", emptyList()); return@LaunchedEffect }
         delay(260)
-        // Old rows stay on screen until new ones land. No flicker.
-        repo.search(query.trim()).onSuccess { live = it }
+        repo.search(q).onSuccess { live = Answer(q, it) }
     }
 
     fun openLive(item: HomeItem) {
@@ -240,9 +265,20 @@ fun SearchContent(
 
             // 2. Typing: text suggestions (search) + song rows (play exact ID)
             query.isNotBlank() -> {
-                val textSugs = suggestions.filter { it.videoId == null }.take(5)
-                val songSugs = suggestions.filter { it.videoId != null }.take(6)
-                val liveItems = live.distinctBy { it.key() }.take(8)
+                val typed = query.trim()
+                // Old answers only stay while they still fit the typed text. A slow answer for "ar"
+                // must not show up next to "arijit".
+                val sugs = suggestions.visible(typed) { it.text + " " + it.subtitle }
+                val textSugs = sugs.filter { it.videoId == null }.take(5)
+                val songSugs = sugs.filter { it.videoId != null }.take(SONGS_MAX)
+                val liveAll = live.visible(typed) { it.title + " " + it.subtitle }.distinctBy { it.key() }
+                // Songs: the autocomplete's own songs come first and stay. Live search only fills the gap
+                // after them, so the list never swaps to different songs when the second answer lands.
+                val seen = songSugs.mapNotNullTo(HashSet()) { it.videoId }
+                val moreSongs = liveAll
+                    .filter { it.type == HomeItemType.Song && (it.videoId == null || seen.add(it.videoId)) }
+                    .take((SONGS_MAX - songSugs.size).coerceAtLeast(0))
+                val others = liveAll.filter { it.type != HomeItemType.Song }.take(4)
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 200.dp)) {
                     items(textSugs, key = { "t:${it.text}" }) { s ->
                         Row(
@@ -252,7 +288,7 @@ fun SearchContent(
                             Icon(Icons.Rounded.Search, null, tint = Dim, modifier = Modifier.size(22.dp))
                             Spacer(Modifier.width(14.dp))
                             Text(
-                                highlight(s.text, query.trim()),
+                                highlight(s.text, typed),
                                 fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(vertical = 10.dp),
                             )
@@ -261,23 +297,8 @@ fun SearchContent(
                             }
                         }
                     }
-                    if (liveItems.isNotEmpty()) {
-                        item(key = "hdr") {
-                            Text(
-                                "Top matches", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 2.dp),
-                            )
-                        }
-                        items(liveItems, key = { "l:" + it.key() }) { h ->
-                            SuggestItemRow(
-                                h,
-                                active = h.videoId != null && h.videoId == currentVideoId,
-                                playing = isPlaying,
-                            ) { openLive(h) }
-                        }
-                    } else if (songSugs.isNotEmpty()) {
-                        // Live search not back yet: show the plain song suggestions.
-                        item(key = "hdr") {
+                    if (songSugs.isNotEmpty() || moreSongs.isNotEmpty()) {
+                        item(key = "hdr-songs") {
                             Text(
                                 "Songs", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 2.dp),
@@ -286,6 +307,28 @@ fun SearchContent(
                         items(songSugs, key = { "s:${it.videoId}" }) { s ->
                             val song = s.toSong()
                             ResultRow(song, active = song.videoId == currentVideoId, playing = isPlaying) { playSong(song) }
+                        }
+                        items(moreSongs, key = { "l:" + it.key() }) { h ->
+                            SuggestItemRow(
+                                h,
+                                active = h.videoId != null && h.videoId == currentVideoId,
+                                playing = isPlaying,
+                            ) { openLive(h) }
+                        }
+                    }
+                    if (others.isNotEmpty()) {
+                        item(key = "hdr-more") {
+                            Text(
+                                "Artists, albums & playlists", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 2.dp),
+                            )
+                        }
+                        items(others, key = { "l:" + it.key() }) { h ->
+                            SuggestItemRow(
+                                h,
+                                active = h.videoId != null && h.videoId == currentVideoId,
+                                playing = isPlaying,
+                            ) { openLive(h) }
                         }
                     }
                 }
@@ -401,16 +444,32 @@ private fun highlight(suggestion: String, typed: String): AnnotatedString = buil
 
 @Composable
 private fun ResultRow(song: Song, active: Boolean, playing: Boolean, onClick: () -> Unit) {
+    // Press and hold the cover = song menu (Add to queue, Play next, playlist ...).
+    var menu by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 5.dp),
+        Modifier.fillMaxWidth()
+            .com_pressHold(onLongClick = { if (song.videoId.isNotBlank()) menu = true }, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AsyncImage(
-            model = highResolutionArtworkUrl(song.thumbnailUrl ?: "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg"),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(Fill),
-        )
+        Box {
+            AsyncImage(
+                model = highResolutionArtworkUrl(song.thumbnailUrl ?: "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg"),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(Fill),
+            )
+            if (menu) com.example.chord.ui.components.SongMenu(
+                expanded = true,
+                onDismiss = { menu = false },
+                song = song,
+                onPlay = onClick,
+                onAddToPlaylist = com.example.chord.ui.library.LocalAddToPlaylist.current,
+                onOpenArtist = com.example.chord.ui.components.LocalOnSearchArtist.current,
+                artist = song.details,
+                anchorSize = 44.dp,
+            )
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -430,6 +489,11 @@ private fun ResultRow(song: Song, active: Boolean, playing: Boolean, onClick: ()
     }
 }
 
+/** Tap, or press and hold. Same press feel as the rest of the app. */
+@Composable
+private fun Modifier.com_pressHold(onLongClick: (() -> Unit)?, onClick: () -> Unit): Modifier =
+    this.pressScale(pressedScale = 0.985f, onLongClick = onLongClick, onClick = onClick)
+
 private fun HomeItem.key() = "${type}:${videoId ?: browseId ?: title}"
 
 /** Compact row for the typing screen: small cover, title, artist / album line. Artists are round. */
@@ -437,11 +501,21 @@ private fun HomeItem.key() = "${type}:${videoId ?: browseId ?: title}"
 private fun SuggestItemRow(item: HomeItem, active: Boolean, playing: Boolean, onClick: () -> Unit) {
     val round = item.type == HomeItemType.Artist
     val shape = if (round) CircleShape else RoundedCornerShape(6.dp)
+    // Only songs have a menu. Artists, albums and playlists keep a plain tap.
+    val canMenu = item.videoId != null && item.type == HomeItemType.Song
+    var menu by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 5.dp),
+        Modifier.fillMaxWidth()
+            .com_pressHold(onLongClick = if (canMenu) ({ menu = true }) else null, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverImage(item.thumbnailUrl, 44.dp, shape)
+        Box {
+            CoverImage(item.thumbnailUrl, 44.dp, shape)
+            if (canMenu && menu) com.example.chord.ui.components.RowSongMenu(
+                item = item, anchorSize = 44.dp, onDismiss = { menu = false }, onPlay = onClick,
+            )
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(

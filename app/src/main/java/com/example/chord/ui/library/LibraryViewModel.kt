@@ -3,6 +3,7 @@ package com.example.chord.ui.library
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.chord.data.blend.BlendStore
 import com.example.chord.data.history.HistoryStore
 import com.example.chord.data.importer.PlaylistImporter
 import com.example.chord.data.library.LibraryStore
@@ -58,6 +59,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         _sync.value = SyncUi.Working
         viewModelScope.launch {
             try {
+                if (source.startsWith(BlendStore.SOURCE_PREFIX)) {
+                    _sync.value = refreshBlend(id, source.removePrefix(BlendStore.SOURCE_PREFIX))
+                    return@launch
+                }
                 val remote = importer.fetchSource(source)
                 val local = store.songs(id).first()
                 val localIds = local.mapTo(HashSet()) { it.videoId }
@@ -71,6 +76,14 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 _sync.value = SyncUi.Failed(e.message ?: "Sync failed")
             }
         }
+    }
+
+    /** A Blend playlist is refreshed by the Blend itself, which replaces its songs. */
+    private suspend fun refreshBlend(id: Long, blendId: String): SyncUi {
+        val before = store.songs(id).first().mapTo(HashSet()) { it.videoId }
+        BlendStore.syncOne(getApplication(), blendId).getOrThrow()
+        val after = store.songs(id).first().mapTo(HashSet()) { it.videoId }
+        return SyncUi.Done(after.count { it !in before }, before.count { it !in after }, emptyList())
     }
 
     fun removeGone(ask: SyncUi.AskRemove) {

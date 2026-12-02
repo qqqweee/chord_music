@@ -40,16 +40,16 @@ object LocalMusicRepository {
         )
 
     /**
-     * Scans the phone. Cover art is pulled out of each album once and saved as
+     * Scans the phone. Cover art is pulled out of each track and saved as
      * a small JPEG in app storage, so every screen (Home, player, notification)
      * can load it like a normal image URL. Next scans reuse the saved files.
      */
     suspend fun load(context: Context): List<Song> = withContext(Dispatchers.IO) {
-        class Row(val id: Long, val title: String, val artist: String, val albumId: Long)
+        class Row(val id: Long, val title: String, val artist: String, val modified: Long)
         val rows = ArrayList<Row>()
         val proj = arrayOf(
             MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE,
-            MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM_ID,
+            MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.DATE_MODIFIED,
         )
         val where = "${MediaStore.Audio.Media.IS_MUSIC}!=0 AND ${MediaStore.Audio.Media.DURATION}>=30000"
         runCatching {
@@ -66,36 +66,48 @@ object LocalMusicRepository {
             }
         }
 
-        // One art lookup per album, 6 at a time.
+        // Art lookup per TRACK (not per album). Many files share album id 0 or a
+        // wrong album id, so album cache gave same cover to different songs.
+        val dir = File(context.filesDir, "localart").apply { mkdirs() }
+        // Delete old album-keyed cache (the bad covers). Run once.
+        dir.listFiles()?.filter { it.name.matches(Regex("""\d+\.(jpg|none)""")) }?.forEach { it.delete() }
+
         val gate = Semaphore(6)
         val art: Map<Long, String?> = coroutineScope {
-            rows.groupBy { it.albumId }.map { (albumId, tracks) ->
-                async { albumId to gate.withPermit { albumArt(context, albumId, uriOf(PREFIX + tracks.first().id)) } }
+            rows.map { r ->
+                async { r.id to gate.withPermit { trackArt(context, dir, r.id, r.modified, uriOf(PREFIX + r.id)) } }
             }.awaitAll().toMap()
         }
-        rows.map { Song(it.title, it.artist, PREFIX + it.id, art[it.albumId]) }
+        rows.map { Song(it.title, it.artist, PREFIX + it.id, art[it.id]) }
     }
 
-    /** file:// URI of the album cover, or null if the files have none. Result is cached on disk. */
-    private fun albumArt(context: Context, albumId: Long, track: Uri): String? {
-        val dir = File(context.filesDir, "localart").apply { mkdirs() }
-        val jpg = File(dir, "$albumId.jpg")
-        val none = File(dir, "$albumId.none")
+    /**
+     * file:// URI of this track's own cover, or null if it has none. Cached on disk.
+     * Key has file id + modified time, so new tags give new art.
+     */
+    private fun trackArt(context: Context, dir: File, id: Long, modified: Long, track: Uri): String? {
+        val jpg = File(dir, "t${id}_$modified.jpg")
+        val none = File(dir, "t${id}_$modified.none")
         if (jpg.length() > 0) return Uri.fromFile(jpg).toString()
         if (none.exists()) return null
 
+        // Drop older cache of same track (tags changed).
+        dir.listFiles()?.filter { it.name.startsWith("t${id}_") }?.forEach { it.delete() }
+
+        // 1) Cover embedded in this exact file. Same as file manager.
         var bmp: Bitmap? = null
-        if (Build.VERSION.SDK_INT >= 29) {
+        val r = MediaMetadataRetriever()
+        bmp = runCatching {
+            r.setDataSource(context, track)
+            r.embeddedPicture?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        }.getOrNull()
+        runCatching { r.release() }
+
+        // 2) No embedded cover: ask system for this track's thumbnail (may use folder cover.jpg).
+        if (bmp == null && Build.VERSION.SDK_INT >= 29) {
             bmp = runCatching { context.contentResolver.loadThumbnail(track, Size(800, 800), null) }.getOrNull()
         }
-        if (bmp == null) {
-            val r = MediaMetadataRetriever()
-            bmp = runCatching {
-                r.setDataSource(context, track)
-                r.embeddedPicture?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-            }.getOrNull()
-            runCatching { r.release() }
-        }
+
         if (bmp == null) { runCatching { none.createNewFile() }; return null }
         runCatching { jpg.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) } }
         return if (jpg.length() > 0) Uri.fromFile(jpg).toString() else null

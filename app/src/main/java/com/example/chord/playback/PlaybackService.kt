@@ -298,6 +298,7 @@ class PlaybackService : MediaSessionService() {
             }
         }
         com.example.chord.data.lastfm.Scrobbler.attach(applicationContext, player, serviceScope)
+        YtPlaySync.attach(player, serviceScope)
     }
 
     /**

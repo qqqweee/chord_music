@@ -58,8 +58,13 @@ object AppSettings {
     private const val KEY_LASTFM_SEEN = "lastfm_prompt_seen"
     private const val KEY_FM_SIGNER = "lastfm_signer"
     private const val KEY_FM_SK = "lastfm_sk"
+    private const val KEY_LB_TOKEN = "lb_token"
+    private const val KEY_YT_SYNC = "yt_sync"
+    private const val KEY_LB_USER = "lb_user"
     private const val KEY_FM_USER = "lastfm_user"
     private const val KEY_FM_IMPORT = "lastfm_import_user"
+    private const val KEY_FM_HIDDEN = "lastfm_hidden_recs"
+    private const val KEY_FM_WELCOME = "lastfm_welcome_closed"
 
     private var prefs: SharedPreferences? = null
 
@@ -144,7 +149,8 @@ object AppSettings {
     /** Last.fm API key. Blank = Last.fm mixes are off. */
     private var lastFmKeyState by mutableStateOf("")
     val lastFmKey: String get() = lastFmKeyState
-    val lastFmOn: Boolean get() = lastFmKeyState.isNotBlank()
+    /** Last.fm reads (mixes, recommendations, similar songs) are switched off: the Last.fm API needs Pro from 1 Dec 2026. */
+    val lastFmOn: Boolean get() = false
 
     /** Home "add your Last.fm key" popup was shown once. Starts true so it never flashes before init. */
     private var lastFmSeenState by mutableStateOf(true)
@@ -163,6 +169,38 @@ object AppSettings {
     private var fmImportState by mutableStateOf("")
     /** Last.fm user name used for "Import listening history". */
     val lastFmImportUser: String get() = fmImportState
+
+    /** Tell YouTube Music what you play in Chord, so your YouTube recommendations follow you. */
+    private var ytSyncState by mutableStateOf(true)
+    val ytSync: Boolean get() = ytSyncState
+
+    /** ListenBrainz scrobbling. The user token is kept encrypted with the Android Keystore. Blank = off. */
+    private var lbTokenState by mutableStateOf("")
+    val lbToken: String get() = lbTokenState
+    private var lbUserState by mutableStateOf("")
+    val lbUser: String get() = lbUserState
+    val lbOn: Boolean get() = lbTokenState.isNotBlank()
+
+    /** Recommendation cards you removed with the X. Stays removed after a refresh. */
+    private var fmHiddenState by mutableStateOf(emptySet<String>())
+    val lastFmHidden: Set<String> get() = fmHiddenState
+    private var fmWelcomeClosedState by mutableStateOf(false)
+    val lastFmWelcomeClosed: Boolean get() = fmWelcomeClosedState
+
+    fun hideLastFmRec(id: String) {
+        fmHiddenState = fmHiddenState + id
+        prefs?.edit()?.putStringSet(KEY_FM_HIDDEN, fmHiddenState)?.apply()
+    }
+
+    fun clearHiddenLastFmRecs() {
+        fmHiddenState = emptySet()
+        prefs?.edit()?.remove(KEY_FM_HIDDEN)?.apply()
+    }
+
+    fun closeLastFmWelcome() {
+        fmWelcomeClosedState = true
+        prefs?.edit()?.putBoolean(KEY_FM_WELCOME, true)?.apply()
+    }
 
     fun init(context: Context) {
         if (prefs != null) return
@@ -197,6 +235,11 @@ object AppSettings {
         fmSessionState = LastFmVault.dec(p.getString(KEY_FM_SK, "") ?: "")
         fmUserState = p.getString(KEY_FM_USER, "") ?: ""
         fmImportState = p.getString(KEY_FM_IMPORT, "") ?: ""
+        lbTokenState = LastFmVault.dec(p.getString(KEY_LB_TOKEN, "") ?: "")
+        lbUserState = p.getString(KEY_LB_USER, "") ?: ""
+        ytSyncState = p.getBoolean(KEY_YT_SYNC, true)
+        fmHiddenState = p.getStringSet(KEY_FM_HIDDEN, emptySet())?.toSet() ?: emptySet()
+        fmWelcomeClosedState = p.getBoolean(KEY_FM_WELCOME, false)
         SpatialParams.mode = spatialModeState
         SpatialParams.strength = spatialStrengthState / 100f
     }
@@ -268,6 +311,18 @@ object AppSettings {
         fmSessionState = sk
         fmUserState = user
         prefs?.edit()?.putString(KEY_FM_SK, if (sk.isBlank()) "" else LastFmVault.enc(sk))?.putString(KEY_FM_USER, user)?.apply()
+    }
+
+    fun setYtSync(on: Boolean) {
+        ytSyncState = on
+        prefs?.edit()?.putBoolean(KEY_YT_SYNC, on)?.apply()
+    }
+
+    /** Blank [token] = disconnected. */
+    fun setListenBrainz(token: String, user: String) {
+        lbTokenState = token.trim()
+        lbUserState = user
+        prefs?.edit()?.putString(KEY_LB_TOKEN, if (token.isBlank()) "" else LastFmVault.enc(token.trim()))?.putString(KEY_LB_USER, user)?.apply()
     }
 
     fun setLastFmImportUser(name: String) {

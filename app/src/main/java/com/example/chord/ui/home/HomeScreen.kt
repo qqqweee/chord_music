@@ -92,13 +92,6 @@ fun HomeScreen(
     val listState = rememberLazyListState()
 
     LaunchedEffect(viewModel) { viewModel.onShown() }
-    // Ask once for a Last.fm key (it unlocks the Last.fm mixes). Settings has the same steps.
-    val promptOn = !com.example.chord.data.settings.AppSettings.lastFmOn &&
-        !com.example.chord.data.settings.AppSettings.lastFmPromptSeen && state.shelves.isNotEmpty()
-    if (promptOn) LastFmPrompt(
-        onSettings = { com.example.chord.data.settings.AppSettings.setLastFmPromptSeen(); onSettings() },
-        onLater = com.example.chord.data.settings.AppSettings::setLastFmPromptSeen,
-    )
 
     // Prefetch the next page while the last shelves are still ahead.
     LaunchedEffect(listState, viewModel) {
@@ -166,11 +159,8 @@ fun HomeScreen(
                             contentType = { it.style.ordinal + if (it.isList) 10 else 0 },
                         ) { shelf ->
                             Box(Modifier.animateItem(fadeInSpec = tween(360), placementSpec = tween(320), fadeOutSpec = tween(160))) {
-                                Shelf(shelf, nowPlayingId, isPlaying, onItem, viewModel::refreshLastFm)
+                                Shelf(shelf, nowPlayingId, isPlaying, onItem)
                             }
-                        }
-                        if (com.example.chord.data.settings.AppSettings.lastFmOn && state.shelves.none { it.title == "Last.fm" }) {
-                            item(key = "lastfm-empty") { LastFmSectionHeader(viewModel::refreshLastFm) }
                         }
                         if (state.loadingMore || state.moreFailed) {
                             item(key = "footer", contentType = TYPE_FOOTER) {

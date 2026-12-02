@@ -264,7 +264,11 @@ fun PlaylistScreen(
 
                         if (p?.source != null) {
                             TextAction(
-                                if (syncing) "Syncing…" else "Sync with $svc",
+                                when {
+                                    syncing -> "Syncing…"
+                                    p.source.startsWith("blend:") -> "Refresh Blend"
+                                    else -> "Sync with $svc"
+                                },
                                 Icons.Rounded.Sync,
                                 ChordTheme.textDim,
                                 enabled = !syncing,

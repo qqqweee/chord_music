@@ -24,6 +24,8 @@ class PlaybackQueueManager(
 ) {
     private val queueMutex = Mutex()
     private val seenIds = mutableSetOf<String>()
+    /** Rest of the last YouTube page, in YouTube's order. Queued before asking for more. */
+    private val pending = ArrayDeque<Song>()
 
     private var currentGeneration = 0
     private var seedVideoId: String? = null
@@ -93,6 +95,7 @@ class PlaybackQueueManager(
                 isExhausted = LocalMusicRepository.isLocal(last)
                 seenIds.clear()
                 seenIds.addAll(songs.map { it.videoId })
+                pending.clear()
 
                 QueueStore.replace(songs)
                 player.setMediaItems(
@@ -162,6 +165,8 @@ class PlaybackQueueManager(
                 if (isExhausted || generation != currentGeneration) return
                 val ahead = player.mediaItemCount - player.currentMediaItemIndex.coerceAtLeast(0) - 1
                 if (ahead >= minAhead) return
+                // Songs YouTube already sent go in first. No network needed.
+                if (appendPending()) return@repeat
                 (seedVideoId ?: return) to continuationToken
             }
 
@@ -183,16 +188,15 @@ class PlaybackQueueManager(
     private fun appendPage(generation: Int, page: RadioPage): Boolean {
         if (generation != currentGeneration) return false
 
-        // Lazy: only songs we really queue are marked as seen.
-        val candidates = page.songs.asSequence()
-            .filter { it.videoId.isNotBlank() && seenIds.add(it.videoId) }
-            .take(maxOf(minAhead(), 10))
-            .toList()
+        // The whole page is kept, so no song YouTube sent gets skipped.
+        val fresh = page.songs
+            .filter { it.videoId.isNotBlank() && it.videoId !in seenIds }
+            .distinctBy { it.videoId }
 
         if (page.continuation.isNullOrBlank()) {
             // End of this radio chain. Do not stop: restart radio from the newest song.
             // No new songs at all = nothing left to find, then (and only then) we are done.
-            val newSeed = candidates.lastOrNull()?.videoId
+            val newSeed = fresh.lastOrNull()?.videoId
             if (newSeed == null) {
                 isExhausted = true
             } else {
@@ -203,10 +207,24 @@ class PlaybackQueueManager(
             continuationToken = page.continuation
         }
 
-        if (candidates.isEmpty()) return !isExhausted
+        pending.addAll(fresh)
+        appendPending()
+        return !isExhausted
+    }
 
-        QueueStore.append(candidates)
-        player.addMediaItems(candidates.map(::mediaItem))
+    /** Runs under the mutex. Queues the next batch of [pending]. False when there was nothing to add. */
+    private fun appendPending(): Boolean {
+        val limit = maxOf(minAhead(), 10)
+        val batch = ArrayList<Song>()
+        while (batch.size < limit) {
+            val song = pending.removeFirstOrNull() ?: break
+            // Only songs we really queue are marked as seen. Skips ones added by hand meanwhile.
+            if (seenIds.add(song.videoId)) batch += song
+        }
+        if (batch.isEmpty()) return false
+
+        QueueStore.append(batch)
+        player.addMediaItems(batch.map(::mediaItem))
         return true
     }
 
@@ -217,6 +235,7 @@ class PlaybackQueueManager(
         isExhausted = false
         seenIds.clear()
         seenIds.add(newSeedId)
+        pending.clear()
     }
 
     private fun mediaItem(song: Song): MediaItem =
@@ -265,6 +284,7 @@ class PlaybackQueueManager(
         cancelFill()
         currentGeneration++
         seenIds.clear()
+        pending.clear()
         QueueStore.clear()
     }
 

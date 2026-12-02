@@ -1,11 +1,6 @@
 package com.example.chord.ui.library
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,12 +16,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -41,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -66,7 +57,7 @@ private val ThumbShape = RoundedCornerShape(10.dp)
 
 /**
  * One compact page for every playlist: YouTube Music ones (synced) and the ones on this phone.
- * Pull down or tap refresh to sync again. List is cached, so it opens at once.
+ * Pull down to sync again. List is cached, so it opens at once.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,7 +80,7 @@ fun PlaylistsHub(
     val showLocal = filter != Filter.Yt
 
     Column(modifier.fillMaxSize()) {
-        // Filter chips + sync status.
+        // Filter chips. Sync status text sits below.
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -105,20 +96,6 @@ fun PlaylistsHub(
                         .pressScale(pressedScale = 0.95f, onClick = { filter = f })
                         .padding(horizontal = 14.dp, vertical = 7.dp),
 
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            val spin = rememberInfiniteTransition(label = "sync").animateFloat(
-                0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart), label = "spin",
-            )
-            Box(
-                Modifier.size(38.dp).clip(CircleShape).background(ChordTheme.surface)
-                    .pressScale(pressedScale = 0.9f, onClick = { YtLibrary.refresh(force = true) }),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.Refresh, "Sync YouTube Music", tint = ChordTheme.text,
-                    modifier = Modifier.size(20.dp).rotate(if (syncing) spin.value else 0f),
                 )
             }
         }

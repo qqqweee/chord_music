@@ -1,0 +1,9 @@
+{
+  "name": "chord-blend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "migrate": "wrangler d1 migrations apply chord-blend-v2 --remote",
+    "deploy": "wrangler deploy"
+  }
+}

@@ -115,10 +115,23 @@ class MainActivity : ComponentActivity() {
             ?.let { com.example.chord.data.stats.RecapSchedule.launchRequest = it }
     }
 
+    /** Invite link: chord://blend/join/CODE (the web invite page opens this). Opens the Blend page with the code filled in. */
+    private fun handleBlendIntent(i: android.content.Intent?) {
+        val data = i?.data ?: return
+        if (data.scheme != "chord" || data.host != "blend") return
+        val code = com.example.chord.data.blend.BlendStore.parseCode(data.lastPathSegment.orEmpty())
+        i.data = null   // handle once
+        if (code != null) {
+            com.example.chord.ui.AppOverlays.pendingJoin = code
+            com.example.chord.ui.AppOverlays.openBlend = true
+        }
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleRecapIntent(intent)
+        handleBlendIntent(intent)
     }
 
     /** Ask for notifications once, after the user has actually listened to something. */
@@ -143,6 +156,10 @@ class MainActivity : ComponentActivity() {
 
         AuthStore.init(applicationContext)
         AppSettings.init(applicationContext)
+        com.example.chord.data.profile.ProfileStore.init(applicationContext)
+        com.example.chord.data.blend.BlendStore.init(applicationContext)   // also schedules the daily Blend refresh
+        com.example.chord.data.backup.AutoBackup.schedule(applicationContext)
+        com.example.chord.data.backup.AutoBackup.watch(applicationContext)
         com.example.chord.playback.DownloadStore.init(applicationContext)
         com.example.chord.data.explicit.ExplicitStore.init(applicationContext)
         com.example.chord.playback.StreamInfoStore.init(applicationContext)
@@ -173,6 +190,7 @@ class MainActivity : ComponentActivity() {
         // Weekly / monthly / yearly recap notifications.
         com.example.chord.data.stats.RecapNotifier.schedule(applicationContext)
         handleRecapIntent(intent)
+        handleBlendIntent(intent)
         askNotificationsOnce()
 
         setContent {
@@ -181,14 +199,21 @@ class MainActivity : ComponentActivity() {
                 shapes = com.example.chord.ui.theme.ChordShapes,
                 typography = ChordTypography,
             ) {
-                ChordApp(searchViewModel, playerViewModel, homeViewModel)
+                // Splash shows once per launch. rememberSaveable stops it replaying on rotate.
+                var splash by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+                Box(Modifier.fillMaxSize()) {
+                    ChordApp(searchViewModel, playerViewModel, homeViewModel)
+                    AnimatedVisibility(splash, exit = fadeOut(tween(350))) {
+                        com.example.chord.ui.ChordSplash { splash = false }
+                    }
+                }
             }
         }
     }
 }
 
 /** Order must match DefaultNavItems in BottomNav.kt. */
-private enum class Destination { Home, Explore, Library, Search }
+private enum class Destination { Home, Explore, Library, Blend, Search }
 private val OpenEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 @Composable
@@ -305,6 +330,24 @@ private fun ChordApp(
     val goSearch: () -> Unit = remember { { destination = Destination.Search } }
     val goLogin: () -> Unit = remember { { showLogin = true } }
     val goSettings: () -> Unit = remember { { showSettings = true } }
+    // A tapped invite link: close whatever covers the page and show the Blend tab.
+    val openBlend = com.example.chord.ui.AppOverlays.openBlend
+    LaunchedEffect(openBlend) {
+        if (openBlend) {
+            artistJob?.cancel()
+            artistLoading = null
+            mixId = null
+            detail = null
+            artist = null
+            recap = null
+            showSettings = false
+            com.example.chord.ui.AppOverlays.showProfile = false
+            com.example.chord.ui.AppOverlays.storyBlendId = null
+            if (sheetOpen) sheet.collapse()
+            destination = Destination.Blend
+            com.example.chord.ui.AppOverlays.openBlend = false
+        }
+    }
     var showSleep by remember { mutableStateOf(false) }
     var showOffset by remember { mutableStateOf(false) }
     var sleepJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -478,6 +521,14 @@ private fun ChordApp(
                                     onOpenBrowse = openItem,
                                     onOpenRecap = { recap = it },
                                 )
+                                Destination.Blend -> com.example.chord.ui.blend.BlendScreen(
+                                    nowPlayingId = currentSong?.videoId,
+                                    isPlaying = playbackState.isPlaying,
+                                    onPlayQueue = playerViewModel::playQueue,
+                                    // Back belongs to whatever is on top of the tab.
+                                    backEnabled = !sheetOpen && !showSettings && artistLoading == null &&
+                                            mixId == null && detail == null && artist == null,
+                                )
                                 Destination.Search -> SearchScreen(
                                     searchViewModel = searchViewModel,
                                     playbackState = playbackState,
@@ -560,14 +611,14 @@ private fun ChordApp(
                         BottomNavPill(
                             hazeState = navHaze,
                             backdrop = navBackdrop,
-                            selected = if (showSettings) 4 else destination.ordinal,
+                            selected = if (showSettings) Destination.values().size else destination.ordinal,
                             onSelect = { i ->
                                 artistJob?.cancel()
                                 artistLoading = null
                                 mixId = null
                                 detail = null
                                 artist = null
-                                if (i == 4) showSettings = true
+                                if (i == Destination.values().size) showSettings = true
                                 else { showSettings = false; destination = Destination.values()[i] }
                             },
                         )
@@ -580,6 +631,11 @@ private fun ChordApp(
                         onLogin = goLogin,
                     )
                 }
+                if (com.example.chord.ui.AppOverlays.showProfile) {
+                    com.example.chord.ui.profile.ProfileScreen(onBack = { com.example.chord.ui.AppOverlays.showProfile = false })
+                }
+                com.example.chord.ui.blend.BlendStoryOverlay()
+                com.example.chord.ui.achievements.AchievementHost()   // unlock checks + banner
                 if (showExploreUpdates) {
                     com.example.chord.ui.home.ExploreUpdatesDialog(
                         updates = exploreUpdates,

@@ -48,6 +48,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,7 +89,7 @@ internal fun IntroSlide(r: Recap, p: RecapPeriod, register: (GraphicsLayer) -> U
     SlideFrame(false, listOf(Decor.Arcs, Decor.Scribble, Decor.Dots), 0, register) {
         Column(Modifier.slidePad()) {
             Box {
-                PosterHeading(listOf("YOUR", "${p.word} IN", "SOUND"), 1, false, maxSp = 74f)
+                PosterHeading(listOf("YOUR", "${p.word.uppercase()} IN", "SOUND"), 1, false, maxSp = 74f)
                 val flag = rememberReveal(700)
                 LogoDoodle(Coral, Modifier.align(Alignment.TopEnd).offset(x = (-30).dp, y = (-4).dp).size(46.dp).pop(flag, 20.dp, tilt = -8f))
             }
@@ -132,14 +134,42 @@ internal fun ArtistRevealSlide(a: RecapArtist, totalMs: Long, p: RecapPeriod, re
 
 @Composable
 private fun Suspense(p: RecapPeriod) {
+    val haptic = LocalHapticFeedback.current
+    // Heartbeat that gets faster until the reveal.
+    LaunchedEffect(Unit) {
+        var wait = 520L
+        var gone = 0L
+        while (gone + wait < REVEAL_AT_MS) {
+            delay(wait)
+            gone += wait
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            wait = (wait * 0.82f).toLong().coerceAtLeast(140L)
+        }
+    }
     Column(Modifier.slidePad(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Vinyl(Modifier.size(170.dp))
+        Box(Modifier.size(170.dp), contentAlignment = Alignment.Center) {
+            PulseRings(Modifier.fillMaxSize())
+            Vinyl(Modifier.fillMaxSize())
+        }
         Spacer(Modifier.height(28.dp))
         Text("WAIT FOR IT", style = PosterStyle.copy(fontSize = 46.sp), color = Cream)
         Spacer(Modifier.height(6.dp))
         Text("Your #1 artist this ${p.noun} is", style = PosterStyle.copy(fontSize = 16.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium), color = Cream.copy(alpha = 0.75f))
         Spacer(Modifier.height(14.dp))
         Drumroll()
+    }
+}
+
+/** Rings that ripple out from behind the record. */
+@Composable
+private fun PulseRings(modifier: Modifier) {
+    val t = rememberInfiniteTransition(label = "pulse")
+        .animateFloat(0f, 1f, infiniteRepeatable(tween(1500, easing = LinearEasing)), label = "pulse")
+    Canvas(modifier) {
+        repeat(3) { i ->
+            val f = (t.value + i / 3f) % 1f
+            drawCircle(Hot.copy(alpha = (1f - f) * 0.65f), size.minDimension * (0.5f + f * 0.55f), style = Stroke((1f - f) * 8.dp.toPx() + 1f))
+        }
     }
 }
 
@@ -172,6 +202,8 @@ private fun Vinyl(modifier: Modifier) {
 
 @Composable
 private fun Reveal(a: RecapArtist, totalMs: Long, p: RecapPeriod) {
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(Unit) { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
     Column(Modifier.slidePad()) {
         PosterHeading(listOf("YOUR TOP", "ARTIST"), 1, true, maxSp = 60f, startDelay = 0)
         Spacer(Modifier.weight(1f))
@@ -212,7 +244,7 @@ private fun Reveal(a: RecapArtist, totalMs: Long, p: RecapPeriod) {
 
 @Composable
 internal fun ArtistsSlide(artists: List<RecapArtist>, playingId: String?, onPlay: (TopSong) -> Unit, register: (GraphicsLayer) -> Unit) {
-    SlideFrame(false, listOf(Decor.Scribble, Decor.Dots, Decor.Arcs), 2, register) {
+    SlideFrame(false, listOf(Decor.Scribble, Decor.Dots), 2, register) {
         Column(Modifier.slidePad()) {
             PosterHeading(listOf("YOUR TOP", "ARTISTS"), 1, false, maxSp = 56f)
             Spacer(Modifier.height(22.dp))
@@ -365,7 +397,7 @@ private fun WeekBars(ms: LongArray, peak: Int, modifier: Modifier) {
 internal fun OutroSlide(p: RecapPeriod, onShare: () -> Unit, onReplay: () -> Unit, register: (GraphicsLayer) -> Unit) {
     SlideFrame(true, listOf(Decor.Checker, Decor.Arcs, Decor.Scribble, Decor.Dots), 5, register) {
         Column(Modifier.slidePad()) {
-            PosterHeading(listOf("THAT WAS", "YOUR", p.word), 2, true, maxSp = 78f)
+            PosterHeading(listOf("THAT WAS", "YOUR", p.word.uppercase()), 2, true, maxSp = 78f)
             Spacer(Modifier.height(26.dp))
             val oval = remember { Animatable(0f) }
             LaunchedEffect(Unit) { delay(900); oval.animateTo(1f, tween(1100)) }
@@ -407,7 +439,7 @@ private fun Pill(text: String, filled: Boolean, modifier: Modifier, onClick: () 
 
 @Composable
 internal fun EmptySlide(p: RecapPeriod, register: (GraphicsLayer) -> Unit) {
-    SlideFrame(false, listOf(Decor.Dots, Decor.Arcs), 0, register) {
+    SlideFrame(false, listOf(Decor.Dots, Decor.Arcs), 6, register) {
         Column(Modifier.slidePad(), verticalArrangement = Arrangement.Center) {
             PosterHeading(listOf("NOT ENOUGH", "SOUND YET"), 1, false, maxSp = 52f)
             Spacer(Modifier.height(18.dp))

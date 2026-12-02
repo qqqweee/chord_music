@@ -65,10 +65,18 @@ internal fun HomeHeader(signedIn: Boolean, onSearch: () -> Unit, onLogin: () -> 
             }
             Spacer(Modifier.width(8.dp))
             Box {
-                RoundIcon(Icons.Rounded.Person, if (signedIn) "Account" else "Sign in", filled = signedIn) {
-                    menu = true
+                if (com.example.chord.data.profile.ProfileStore.isSet) {
+                    // Your avatar replaces the plain person icon once you made a profile.
+                    Box(Modifier.pressScale(pressedScale = 0.9f, onClick = { menu = true })) {
+                        com.example.chord.ui.profile.Avatar(com.example.chord.data.profile.ProfileStore.avatar, 42.dp)
+                    }
+                } else {
+                    RoundIcon(Icons.Rounded.Person, if (signedIn) "Account" else "Sign in", filled = signedIn) {
+                        menu = true
+                    }
                 }
                 ChordMenu(expanded = menu, onDismiss = { menu = false }) {
+                    ChordMenuItem("Profile", Icons.Rounded.Person) { menu = false; com.example.chord.ui.AppOverlays.showProfile = true }
                     ChordMenuItem("Settings", Icons.Rounded.Settings) { menu = false; onSettings() }
                     if (signedIn) {
                         ChordMenuItem("Sign out", Icons.AutoMirrored.Rounded.Logout) { menu = false; AuthStore.signOut() }

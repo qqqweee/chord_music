@@ -8,9 +8,13 @@ import com.example.chord.data.home.HomeRepository
 import com.example.chord.data.playlist.PlaylistHeader
 import com.example.chord.data.playlist.PlaylistParser
 import com.example.chord.data.playlist.PlaylistTrack
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -21,6 +25,8 @@ data class DetailUiState(
     val loading: Boolean = true,
     /** Later pages still arriving in the background. */
     val loadingMore: Boolean = false,
+    /** Sync button tapped: fresh list on the way, old one stays on screen. */
+    val refreshing: Boolean = false,
     val error: String? = null,
 )
 
@@ -50,6 +56,10 @@ class DetailViewModel(
     )
     val state: StateFlow<DetailUiState> = _state.asStateFlow()
 
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    /** Short result text after a sync. */
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
     private var job: Job? = null
 
     init { load() }
@@ -63,7 +73,7 @@ class DetailViewModel(
         }
         job?.cancel()
         job = viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null, tracks = emptyList()) }
+            _state.update { it.copy(loading = true, refreshing = false, error = null, tracks = emptyList()) }
             repo.browse(browseId)
                 .mapCatching { PlaylistParser.parsePage(it) }
                 .onSuccess { page ->
@@ -72,18 +82,10 @@ class DetailViewModel(
                         return@onSuccess
                     }
                     _state.update { cur ->
-                        val h = page.header
                         cur.copy(
                             loading = false,
                             tracks = page.tracks,
-                            header = if (h == null) cur.header else cur.header.copy(
-                                title = h.title.ifBlank { cur.header.title },
-                                byline = h.byline,
-                                subtitle = h.subtitle.ifBlank { cur.header.subtitle },
-                                secondSubtitle = h.secondSubtitle,
-                                description = h.description,
-                                thumbnailUrl = h.thumbnailUrl ?: cur.header.thumbnailUrl,
-                            ),
+                            header = merged(cur.header, page.header),
                         )
                     }
                     pump(page.continuation)
@@ -93,6 +95,51 @@ class DetailViewModel(
                 }
         }
     }
+
+    /**
+     * Ask YouTube for the list again. Old songs stay until ALL new pages are in, then swap in one step.
+     * Any failure keeps the old list. Ignored while a load or sync is already running.
+     */
+    fun refresh() {
+        if (browseId.isBlank() || job?.isActive == true) return
+        job = viewModelScope.launch {
+            _state.update { it.copy(refreshing = true) }
+            try {
+                val page = PlaylistParser.parsePage(repo.browse(browseId).getOrThrow())
+                check(page.tracks.isNotEmpty()) { "No songs came back" }
+                val tracks = ArrayList(page.tracks)
+                var token = page.continuation
+                while (token != null && tracks.size < MAX_TRACKS) {
+                    val (more, next) = PlaylistParser.parseContinuation(repo.browseContinuation(token).getOrThrow())
+                    tracks.addAll(more)
+                    token = next
+                }
+                _state.update {
+                    it.copy(
+                        loading = false, refreshing = false, error = null,
+                        tracks = tracks, header = merged(it.header, page.header),
+                    )
+                }
+                _messages.tryEmit("Playlist synced")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(refreshing = false) }
+                _messages.tryEmit("Couldn't sync. Try again")
+            }
+        }
+    }
+
+    /** New header from YouTube on top of what is shown. Blank parts keep the old text. */
+    private fun merged(old: PlaylistHeader, h: PlaylistHeader?): PlaylistHeader =
+        if (h == null) old else old.copy(
+            title = h.title.ifBlank { old.title },
+            byline = h.byline,
+            subtitle = h.subtitle.ifBlank { old.subtitle },
+            secondSubtitle = h.secondSubtitle,
+            description = h.description,
+            thumbnailUrl = h.thumbnailUrl ?: old.thumbnailUrl,
+        )
 
     private suspend fun pump(first: String?) {
         var token = first

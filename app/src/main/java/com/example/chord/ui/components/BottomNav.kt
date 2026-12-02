@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
@@ -41,11 +42,12 @@ val DefaultNavItems = listOf(
     NavItem("Home", Icons.Rounded.Home),
     NavItem("Explore", Icons.Rounded.Explore),
     NavItem("Library", Icons.Rounded.LibraryMusic),
+    NavItem("Blend", Icons.Rounded.Group),
     NavItem("Search", Icons.Rounded.Search),
     NavItem("Settings", Icons.Rounded.Settings),
 )
 
-private val PillShape = RoundedCornerShape(50)
+private val PillShape = RoundedCornerShape(30.dp)
 private val PillHeight = 70.dp
 private val PillPad = 6.dp
 

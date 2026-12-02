@@ -1,0 +1,15 @@
+name = "chord-blend"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "chord-blend-v2"
+database_id = "89e97134-e2ee-45c1-b6ef-8164d4739c20"   # printed by: wrangler d1 create chord-blend-v2
+migrations_dir = "migrations"
+
+[observability]
+enabled = true
+
+# Genres need one secret (never put it in this file):
+#   npx wrangler secret put LASTFM_API_KEY

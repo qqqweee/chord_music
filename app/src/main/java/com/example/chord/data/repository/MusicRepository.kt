@@ -19,7 +19,7 @@ data class RadioPage(
     val continuation: String?
 )
 
-/** Pass a Context to get signed-in, taste-aware radio ([SmartRadio]). No Context = plain radio. */
+/** Pass a Context to get signed-in YouTube radio ([SmartRadio]). No Context = plain radio. */
 class MusicRepository(private val ctx: android.content.Context? = null) {
 
     private fun createHttpClient() = HttpClient(OkHttp) {
@@ -66,11 +66,10 @@ class MusicRepository(private val ctx: android.content.Context? = null) {
     suspend fun getRadioPage(
         seedVideoId: String,
         continuation: String? = null,
-        blend: Boolean = true,
     ): RadioPage {
         require(seedVideoId.isNotBlank()) { "A seed video ID is required." }
-        ctx?.let { c ->
-            val smart = runCatching { SmartRadio.page(c.applicationContext, seedVideoId, continuation, blend) }.getOrNull()
+        if (ctx != null) {
+            val smart = runCatching { SmartRadio.page(seedVideoId, continuation) }.getOrNull()
             if (smart != null && smart.songs.isNotEmpty()) return smart
         }
         return plainRadioPage(seedVideoId, continuation)
@@ -216,7 +215,8 @@ class MusicRepository(private val ctx: android.content.Context? = null) {
                         }
                     }
 
-                    element.values.forEach(::walk)
+                    // "counterpart" = the other version (video / audio) of the same song.
+                    element.forEach { (key, value) -> if (key != "counterpart") walk(value) }
                 }
 
                 is JsonArray -> element.forEach(::walk)

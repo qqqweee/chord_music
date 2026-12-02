@@ -5,17 +5,19 @@ import android.content.Intent
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -46,7 +48,9 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,11 +66,15 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,7 +87,6 @@ import com.example.chord.data.stats.Recap
 import com.example.chord.data.stats.RecapPeriod
 import com.example.chord.data.stats.RecapSchedule
 import com.example.chord.data.stats.TopSong
-import com.example.chord.ui.components.AppLogo
 import com.example.chord.ui.components.CoverImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -94,16 +101,15 @@ private class Slide(val kind: Kind, val ms: Long, val song: TopSong?, val songDe
     val onInk get() = kind == Kind.Reveal || kind == Kind.Tracks || kind == Kind.Outro
 }
 
-private const val OPENER_MS = 2300L
-
 /**
  * The story. Full screen, above everything.
- * - Opens with a gradient "ignite" moment while the numbers load.
+ * - Opens with a four beat intro (see StoryOpener) while the numbers load. Music starts right away.
  * - Tap right = next, tap left = back, hold = pause, drag down = close.
  * - Each slide can start a song: the intro plays your top song, the #1 artist slide
  *   plays the song YOU played most by that artist (Spotify style).
  * - [onClose] says if music was started, so the host can pause it.
  */
+@OptIn(ExperimentalAnimationApi::class)
 @Composable
 fun RecapStory(
     period: RecapPeriod,
@@ -122,92 +128,10 @@ fun RecapStory(
     val recap by produceState<Recap?>(null, period) { value = ListenStatsStore.get(ctx).recap(period.days) }
     var opened by remember { mutableStateOf(false) }
     var played by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) { RecapSchedule.markSeen(ctx, period); delay(OPENER_MS); opened = true }
-    BackHandler { onClose(played) }
-
-    Box(Modifier.fillMaxSize().background(StoryColors.Ink)) {
-        Crossfade(opened && recap != null, animationSpec = tween(450), label = "storyOpen") { ready ->
-            if (!ready) StoryOpener(period)
-            else StoryPlayer(recap!!, period, nowPlayingId, isPlaying, onPlay, onTogglePlay, onSeek, onVolume, snapshot, { played = true }, { onClose(played) })
-        }
-    }
-}
-
-/* ---------- opener ---------- */
-
-@Composable
-private fun StoryOpener(p: RecapPeriod) {
-    Box(Modifier.fillMaxSize()) {
-        AuroraBackdrop(Modifier.fillMaxSize())
-        val ringT = rememberInfiniteTransition(label = "rings")
-            .animateFloat(0f, 1f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "ringT")
-        Canvas(Modifier.fillMaxSize()) {
-            repeat(3) { i ->
-                val f = (ringT.value + i / 3f) % 1f
-                drawCircle(StoryColors.Cream.copy(alpha = (1f - f) * 0.35f), size.minDimension * (0.12f + f * 0.55f), center, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
-            }
-        }
-        Column(
-            Modifier.fillMaxSize().padding(horizontal = 32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            val logo = rememberReveal(100)
-            AppLogo(Modifier.graphicsLayer { val s = logo.value.coerceIn(0f, 1.1f); scaleX = s; scaleY = s }, logoSize = 84.dp)
-            Spacer(Modifier.height(36.dp))
-            Typewriter(
-                listOf("Your ${p.noun} in sound."),
-                PosterStyle.copy(fontSize = 34.sp, lineHeight = 36.sp),
-                StoryColors.Cream, loop = false, startDelay = 350, charMs = 55,
-            )
-            Spacer(Modifier.height(10.dp))
-            val sub = rememberReveal(1500)
-            Text(
-                "Headphones on.", style = PosterStyle.copy(fontSize = 16.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium, fontStyle = androidx.compose.ui.text.font.FontStyle.Normal),
-                color = StoryColors.Cream.copy(alpha = 0.8f), modifier = Modifier.graphicsLayer { alpha = sub.value.coerceIn(0f, 1f) },
-            )
-        }
-    }
-}
-
-/* ---------- player ---------- */
-
-@Composable
-private fun StoryPlayer(
-    r: Recap,
-    period: RecapPeriod,
-    nowPlayingId: String?,
-    isPlaying: Boolean,
-    onPlay: (HomeItem) -> Unit,
-    onTogglePlay: () -> Unit,
-    onSeek: (Long) -> Unit,
-    onVolume: (Float) -> Unit,
-    snapshot: () -> PlayerSnap,
-    onStartedMusic: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val ctx = LocalContext.current
+    val run = remember { StoryPalettes.nextRun() }
     val scope = rememberCoroutineScope()
-
-    val slides = remember(r) {
-        if (r.isEmpty) listOf(Slide(Kind.Empty, 0, null)) else buildList {
-            add(Slide(Kind.Intro, 7000, r.leadSong, 700))
-            r.topArtists.firstOrNull()?.let { add(Slide(Kind.Reveal, 10500, it.topSong, REVEAL_AT_MS)) }
-            if (r.topArtists.size >= 2) add(Slide(Kind.Artists, 8000, null))
-            if (r.topSongs.isNotEmpty()) add(Slide(Kind.Tracks, 8000, r.leadSong, 500))
-            add(Slide(Kind.Dna, 8500, null))
-            add(Slide(Kind.Outro, 0, null))
-        }
-    }
-    val last = slides.lastIndex
-
-    var index by remember { mutableIntStateOf(0) }
-    var paused by remember { mutableStateOf(false) }
-    var current by remember { mutableStateOf<TopSong?>(null) }
-    val progress = remember { Animatable(0f) }
-    val layers = remember { mutableMapOf<Int, GraphicsLayer>() }
-    val drag = remember { Animatable(0f) }
+    val current = remember { mutableStateOf<TopSong?>(null) }
+    var playJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     suspend fun fade(from: Float, to: Float, ms: Int) {
         val steps = 14
@@ -238,13 +162,92 @@ private fun StoryPlayer(
         fade(0f, 1f, 700)
     }
 
-    var playJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun play(s: TopSong) {
-        current = s
-        onStartedMusic()
+        current.value = s
+        played = true
         playJob?.cancel()
         playJob = scope.launch { snippet(s) }
     }
+
+    LaunchedEffect(Unit) { RecapSchedule.markSeen(ctx, period) }
+    // Start the top song as soon as the numbers are in, like the real thing.
+    LaunchedEffect(recap) {
+        val song = recap?.takeIf { !it.isEmpty }?.leadSong ?: return@LaunchedEffect
+        if (current.value == null) play(song)
+    }
+    BackHandler { onClose(played) }
+
+    Box(Modifier.fillMaxSize().background(StoryColors.Ink)) {
+        AnimatedContent(
+            targetState = opened && recap != null,
+            transitionSpec = { EnterTransition.None togetherWith fadeOut(tween(1, delayMillis = WIPE_MS)) },
+            label = "storyOpen",
+        ) { ready ->
+            val reveal = transition.animateFloat(
+                transitionSpec = { tween(WIPE_MS, easing = FastOutSlowInEasing) },
+                label = "openWipe",
+            ) { if (it == EnterExitState.PreEnter) 0f else 1f }
+            Box(Modifier.fillMaxSize().storyWipe(0, StoryColors.Hot) { reveal.value }) {
+                if (!ready) {
+                    StoryOpener(period, recap, run, onDone = { opened = true }, onClose = { onClose(played) })
+                } else {
+                    StoryPlayer(recap!!, period, run, current, ::play, nowPlayingId, isPlaying, onTogglePlay, { onClose(played) })
+                }
+            }
+        }
+    }
+}
+
+/* ---------- player ---------- */
+
+@OptIn(ExperimentalAnimationApi::class)
+@Composable
+private fun StoryPlayer(
+    r: Recap,
+    period: RecapPeriod,
+    run: Int,
+    currentSong: State<TopSong?>,
+    play: (TopSong) -> Unit,
+    nowPlayingId: String?,
+    isPlaying: Boolean,
+    onTogglePlay: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    // False while the share sheet or the notification shade is on top.
+    val focused = LocalWindowInfo.current.isWindowFocused
+
+    val slides = remember(r) {
+        if (r.isEmpty) listOf(Slide(Kind.Empty, 0, null)) else buildList {
+            add(Slide(Kind.Intro, 7000, r.leadSong, 700))
+            r.topArtists.firstOrNull()?.let { add(Slide(Kind.Reveal, 10500, it.topSong, REVEAL_AT_MS)) }
+            if (r.topArtists.size >= 2) add(Slide(Kind.Artists, 8000, null))
+            if (r.topSongs.isNotEmpty()) add(Slide(Kind.Tracks, 8000, r.leadSong, 500))
+            add(Slide(Kind.Dna, 8500, null))
+            add(Slide(Kind.Outro, 0, null))
+        }
+    }
+    val last = slides.lastIndex
+
+    // Each slide takes the next colour of its family, so neighbours never repeat.
+    val tones = remember(slides) {
+        slides.mapIndexed { i, s -> run + slides.take(i).count { it.onInk == s.onInk } }
+    }
+
+    var index by remember { mutableIntStateOf(0) }
+    var paused by remember { mutableStateOf(false) }
+    val current by currentSong
+    val progress = remember { Animatable(0f) }
+    val layers = remember { mutableMapOf<Int, GraphicsLayer>() }
+    val drag = remember { Animatable(0f) }
+    // Holding the screen hides the controls, after a short beat so taps do not flicker.
+    val chrome = animateFloatAsState(
+        if (paused) 0f else 1f,
+        tween(180, delayMillis = if (paused) 260 else 0),
+        label = "chrome",
+    )
 
     // Last slide shares one summary poster. Other slides share their own picture.
     fun shareSlide(i: Int) {
@@ -260,8 +263,8 @@ private fun StoryPlayer(
     }
 
     // One timer for the whole story. Pausing cancels it and it resumes from where the bar is.
-    LaunchedEffect(index, paused) {
-        if (paused) return@LaunchedEffect
+    LaunchedEffect(index, paused, focused) {
+        if (paused || !focused) return@LaunchedEffect
         val s = slides[index]
         if (s.ms <= 0) { progress.snapTo(1f); return@LaunchedEffect }
         progress.animateTo(1f, tween(((1f - progress.value) * s.ms).toInt().coerceAtLeast(1), easing = LinearEasing))
@@ -295,6 +298,7 @@ private fun StoryPlayer(
                     paused = false
                     // Short press = tap. Long press = hold to pause, nothing else.
                     if (ok && System.nanoTime() - t0 < 250_000_000L) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (off.x < size.width * 0.3f) goTo(if (index == 0) 0 else index - 1) else goTo(index + 1)
                     }
                 })
@@ -309,24 +313,43 @@ private fun StoryPlayer(
     ) {
         AnimatedContent(
             targetState = index,
-            transitionSpec = { (fadeIn(tween(380)) + scaleIn(tween(420), initialScale = 0.95f)) togetherWith fadeOut(tween(200)) },
+            transitionSpec = { EnterTransition.None togetherWith fadeOut(tween(1, delayMillis = WIPE_MS)) },
             label = "slide",
         ) { i ->
             val reg: (GraphicsLayer) -> Unit = { layers[i] = it }
             val s = slides[i]
-            when (s.kind) {
-                Kind.Intro -> IntroSlide(r, period, reg)
-                Kind.Reveal -> ArtistRevealSlide(r.topArtists.first(), r.totalMs, period, reg)
-                Kind.Artists -> ArtistsSlide(r.topArtists, current?.videoId ?: nowPlayingId, ::play, reg)
-                Kind.Tracks -> TracksSlide(r.topSongs, current?.videoId ?: nowPlayingId, ::play, reg)
-                Kind.Dna -> DnaSlide(r, period, reg)
-                Kind.Outro -> OutroSlide(period, onShare = { shareSlide(i) }, onReplay = { goTo(0) }, reg)
-                Kind.Empty -> EmptySlide(period, reg)
+            val reveal = transition.animateFloat(
+                transitionSpec = { tween(WIPE_MS, easing = FastOutSlowInEasing) },
+                label = "slideWipe",
+            ) { if (it == EnterExitState.PreEnter) 0f else 1f }
+            val edge = StoryPalettes.pick(s.onInk, tones[i]).pop1
+            val look = remember(i) {
+                StoryLook(
+                    tone = tones[i],
+                    burstDelayMs = when (s.kind) {
+                        Kind.Reveal -> REVEAL_AT_MS
+                        Kind.Outro -> 500L
+                        else -> null
+                    },
+                )
+            }
+            CompositionLocalProvider(LocalStoryLook provides look) {
+                Box(Modifier.fillMaxSize().storyWipe(i, edge) { reveal.value }) {
+                    when (s.kind) {
+                        Kind.Intro -> IntroSlide(r, period, reg)
+                        Kind.Reveal -> ArtistRevealSlide(r.topArtists.first(), r.totalMs, period, reg)
+                        Kind.Artists -> ArtistsSlide(r.topArtists, current?.videoId ?: nowPlayingId, play, reg)
+                        Kind.Tracks -> TracksSlide(r.topSongs, current?.videoId ?: nowPlayingId, play, reg)
+                        Kind.Dna -> DnaSlide(r, period, reg)
+                        Kind.Outro -> OutroSlide(period, onShare = { shareSlide(i) }, onReplay = { goTo(0) }, reg)
+                        Kind.Empty -> EmptySlide(period, reg)
+                    }
+                }
             }
         }
 
         // Top: progress bars + share + close.
-        Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp).padding(top = 10.dp)) {
+        Column(Modifier.fillMaxWidth().graphicsLayer { alpha = chrome.value }.statusBarsPadding().padding(horizontal = 16.dp).padding(top = 10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 slides.forEachIndexed { i, _ ->
                     Box(
@@ -353,7 +376,8 @@ private fun StoryPlayer(
         if (now != null && slides[index].kind != Kind.Outro && slides[index].kind != Kind.Empty) {
             NowPlayingChip(
                 now, isPlaying, onInk,
-                Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 20.dp, bottom = 22.dp),
+                Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 20.dp, bottom = 22.dp)
+                    .graphicsLayer { alpha = chrome.value },
                 onTogglePlay,
             )
         }
@@ -374,6 +398,10 @@ private fun NowPlayingChip(song: TopSong, isPlaying: Boolean, onInk: Boolean, mo
     val bg = if (onInk) StoryColors.Cream.copy(alpha = 0.14f) else StoryColors.Ink.copy(alpha = 0.92f)
     val fg = if (onInk) StoryColors.Cream else StoryColors.Cream
     val enter = rememberReveal(0)
+    val spin = remember { Animatable(0f) }
+    LaunchedEffect(isPlaying) {
+        while (isPlaying) spin.animateTo(spin.value + 360f, tween(6000, easing = LinearEasing))
+    }
     Row(
         modifier.widthIn(max = 300.dp).graphicsLayer { alpha = enter.value.coerceIn(0f, 1f); translationY = (1f - enter.value) * 30f }
             .clip(RoundedCornerShape(18.dp)).background(bg)
@@ -381,7 +409,10 @@ private fun NowPlayingChip(song: TopSong, isPlaying: Boolean, onInk: Boolean, mo
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverImage(song.thumb, 40.dp, RoundedCornerShape(10.dp))
+        Box(contentAlignment = Alignment.Center) {
+            Box(Modifier.graphicsLayer { rotationZ = spin.value }) { CoverImage(song.thumb, 40.dp, CircleShape) }
+            Box(Modifier.size(8.dp).clip(CircleShape).background(StoryColors.Cream))
+        }
         Column(Modifier.padding(horizontal = 10.dp).weight(1f, fill = false)) {
             Text("NOW PLAYING", fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = StoryColors.Hot)
             Text(song.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
