@@ -1,4 +1,3 @@
-
 package com.example.chord.ui.artist
 
 import androidx.compose.foundation.background
@@ -15,7 +14,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +53,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.chord.data.home.HomeItem
 import com.example.chord.data.home.HomeItemType
+import com.example.chord.data.home.HomeShelf
 import com.example.chord.data.model.Song
 import com.example.chord.ui.components.MediaRow
 import com.example.chord.ui.components.ShimmerBox
@@ -103,6 +106,39 @@ fun ArtistScreen(
     }
 
     val recentAlbum = albumShelf?.items?.firstOrNull()
+
+    // Popular slides: chip picks the order. "Most played" sorts by the play count.
+    var mostPlayed by remember(id) { mutableStateOf(false) }
+    val popular = remember(page, mostPlayed) {
+        val plays = page?.plays.orEmpty()
+        val list = page?.songs.orEmpty().map { it.copy(subtitle = it.videoId?.let(plays::get).orEmpty()) }
+        (if (mostPlayed) list.sortedByDescending { playCount(it.subtitle) } else list).take(PopularMax)
+    }
+    val popularSongs = remember(popular, name) {
+        popular.map { Song(it.title, name, it.videoId.orEmpty(), it.thumbnailUrl) }
+    }
+
+    // Latest releases: albums + singles together, newest year first.
+    val latestShelf = remember(page) {
+        val items = page?.shelves.orEmpty()
+            .filter { s -> s.title.contains("album", true) || s.title.contains("single", true) || EpRe.containsMatchIn(s.title) }
+            .flatMap { it.items }
+            .filter { it.browseId != null }
+            .distinctBy { it.browseId }
+            .sortedByDescending { YearRe.find(it.subtitle)?.value?.toInt() ?: 0 }
+            .take(12)
+        if (items.size >= 2) HomeShelf("Latest releases", "", items, isList = false) else null
+    }
+    val onShelfClick: (HomeItem) -> Unit = { clicked ->
+        if (clicked.videoId != null) {
+            onPlayQueue(
+                listOf(Song(clicked.title, artistOf(clicked.subtitle), clicked.videoId, clicked.thumbnailUrl)),
+                0,
+            )
+        } else {
+            onOpenBrowse(clicked)
+        }
+    }
     var followed by remember(id) { mutableStateOf(false) }
 
     Box(modifier.fillMaxSize().background(ArtistBg)) {
@@ -189,37 +225,50 @@ fun ArtistScreen(
                         }
                     }
 
-                    if (songs.isNotEmpty()) {
+                    if (popular.isNotEmpty()) {
                         item(key = "top-songs-title") {
                             Text(
-                                "Top songs",
+                                "Popular",
                                 color = Color.White,
                                 fontSize = 25.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 letterSpacing = (-0.6).sp,
                                 modifier = Modifier.padding(
                                     start = 20.dp,
                                     end = 20.dp,
                                     top = 28.dp,
-                                    bottom = 8.dp,
+                                    bottom = 10.dp,
                                 ),
                             )
                         }
 
-                        itemsIndexed(
-                            page?.songs.orEmpty(),
-                            key = { index, song ->
-                                "artist-song-$index-${song.videoId}"
-                            },
-                        ) { index, song ->
-                            MediaRow(
-                                item = song,
-                                active = song.videoId == nowPlayingId,
-                                playing = isPlaying,
-                                onClick = {
-                                    onPlayQueue(songs, index)
-                                },
-                                modifier = Modifier.padding(horizontal = 20.dp),
+                        item(key = "popular-chips") {
+                            Row(
+                                Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ArtistChip("Trending", !mostPlayed) { mostPlayed = false }
+                                ArtistChip("Most played", mostPlayed) { mostPlayed = true }
+                            }
+                        }
+
+                        item(key = "popular-slides") {
+                            PopularSlides(
+                                songs = popular,
+                                nowPlayingId = nowPlayingId,
+                                isPlaying = isPlaying,
+                                onPlay = { index -> onPlayQueue(popularSongs, index) },
+                            )
+                        }
+                    }
+
+                    if (latestShelf != null) {
+                        item(key = "artist-latest") {
+                            Shelf(
+                                shelf = latestShelf,
+                                nowPlayingId = nowPlayingId,
+                                isPlaying = isPlaying,
+                                onClick = onShelfClick,
                             )
                         }
                     }
@@ -230,23 +279,7 @@ fun ArtistScreen(
                                 shelf = shelf,
                                 nowPlayingId = nowPlayingId,
                                 isPlaying = isPlaying,
-                                onClick = { clicked ->
-                                    if (clicked.videoId != null) {
-                                        onPlayQueue(
-                                            listOf(
-                                                Song(
-                                                    clicked.title,
-                                                    artistOf(clicked.subtitle),
-                                                    clicked.videoId,
-                                                    clicked.thumbnailUrl,
-                                                )
-                                            ),
-                                            0,
-                                        )
-                                    } else {
-                                        onOpenBrowse(clicked)
-                                    }
-                                },
+                                onClick = onShelfClick,
                             )
                         }
                     }
@@ -541,6 +574,69 @@ private fun RecentAlbumCard(
                 tint = Color.White,
                 modifier = Modifier.size(25.dp),
             )
+        }
+    }
+}
+
+
+private const val PopularMax = 9
+private val YearRe = Regex("""\b(19|20)\d{2}\b""")
+private val EpRe = Regex("""\bEPs?\b""")
+
+/** "1.2B plays" -> 1.2e9. Unknown = 0. */
+private fun playCount(text: String): Double {
+    val m = Regex("""([\d.,]+)\s*([KMBkmb])?""").find(text) ?: return 0.0
+    val n = m.groupValues[1].replace(",", "").toDoubleOrNull() ?: return 0.0
+    return n * when (m.groupValues[2].uppercase()) {
+        "K" -> 1e3
+        "M" -> 1e6
+        "B" -> 1e9
+        else -> 1.0
+    }
+}
+
+@Composable
+private fun ArtistChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        label,
+        color = if (selected) Color.Black else Color.White,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (selected) Color.White else Color.White.copy(alpha = 0.10f))
+            .pressScale(pressedScale = 0.95f, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    )
+}
+
+/** Songs in swipe pages of 3. Each row shows the play count. */
+@Composable
+private fun PopularSlides(
+    songs: List<HomeItem>,
+    nowPlayingId: String?,
+    isPlaying: Boolean,
+    onPlay: (Int) -> Unit,
+) {
+    val state = rememberLazyListState()
+    val pages = remember(songs) { songs.withIndex().toList().chunked(3) }
+    LazyRow(
+        state = state,
+        flingBehavior = rememberSnapFlingBehavior(state),
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        itemsIndexed(pages, key = { i, _ -> "popular-page-$i" }) { _, page ->
+            Column(Modifier.fillParentMaxWidth(0.9f)) {
+                page.forEach { (index, song) ->
+                    MediaRow(
+                        item = song,
+                        active = song.videoId != null && song.videoId == nowPlayingId,
+                        playing = isPlaying,
+                        onClick = { onPlay(index) },
+                    )
+                }
+            }
         }
     }
 }

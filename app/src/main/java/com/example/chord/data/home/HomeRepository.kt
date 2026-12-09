@@ -119,6 +119,8 @@ data class ArtistPage(
     val thumbnailUrl: String?,
     val songs: List<HomeItem>,
     val shelves: List<HomeShelf>,
+    /** videoId -> play count text, such as "1.2B plays". Missing = unknown. */
+    val plays: Map<String, String> = emptyMap(),
 )
 data class HomePage(val shelves: List<HomeShelf>, val continuation: String?)
 
@@ -410,9 +412,25 @@ class HomeRepository {
         )
         val shelfNode = firstObj(root, "musicShelfRenderer")
         val rows = shelfNode?.optJSONArray("contents")
-        val songs = if (rows == null) emptyList() else (0 until rows.length()).mapNotNull { i ->
-            rows.optJSONObject(i)?.optJSONObject("musicResponsiveListItemRenderer")?.let { listRow(it, true) }
+        val plays = HashMap<String, String>()
+        fun readRows(arr: JSONArray?): List<HomeItem> = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
+            val r = arr.optJSONObject(i)?.optJSONObject("musicResponsiveListItemRenderer") ?: return@mapNotNull null
+            listRow(r, true)?.also { item -> item.videoId?.let { id -> playsOf(r)?.let { plays[id] = it } } }
         }.filter { it.videoId != null }
+        var songs = readRows(rows)
+        // The page only holds ~5 songs. "Show all" holds the full list, so load it for the Popular slides.
+        val more = shelfNode?.optJSONObject("bottomEndpoint")?.optJSONObject("browseEndpoint")
+        val moreId = more?.optString("browseId")?.takeIf { it.isNotBlank() }
+        if (moreId != null) runCatching {
+            val params = more?.optString("params").orEmpty()
+            val full = post("browse", emptyMap()) {
+                put("browseId", moreId)
+                if (params.isNotBlank()) put("params", params)
+            }
+            val node = firstObj(full, "musicPlaylistShelfRenderer") ?: firstObj(full, "musicShelfRenderer")
+            val all = readRows(node?.optJSONArray("contents"))
+            if (all.size > songs.size) songs = all
+        }
         val carousels = ArrayList<JSONObject>().also { collect(root, it) }
         ArtistPage(
             name = name,
@@ -421,7 +439,18 @@ class HomeRepository {
             thumbnailUrl = thumb(h?.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")),
             songs = songs,
             shelves = carousels.mapNotNull { shelf(it, true) },
+            plays = plays,
         )
+    }
+
+    /** Play count of a song row, such as "1.2B plays". Looks at the columns after the title. */
+    private fun playsOf(r: JSONObject): String? {
+        val cols = r.optJSONArray("flexColumns") ?: return null
+        for (i in 1 until cols.length()) {
+            val t = runs(cols.optJSONObject(i)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")).trim()
+            if (PLAYS_RE.matches(t)) return if (t.contains("play", ignoreCase = true)) t else "$t plays"
+        }
+        return null
     }
 
     private fun firstObj(node: Any?, key: String): JSONObject? = when (node) {
@@ -644,5 +673,6 @@ class HomeRepository {
         val VISITOR = Regex("Cg[A-Za-z0-9_%-]{40,}")
         val VIDEO_WORD = Regex("\\bvideos?\\b", RegexOption.IGNORE_CASE)
         val REPLAY_RE = Regex("replay|recap", RegexOption.IGNORE_CASE)
+        val PLAYS_RE = Regex("""^\d[\d.,]*\s?[KMBkmb]?(\s*plays?)?$""", RegexOption.IGNORE_CASE)
     }
 }
